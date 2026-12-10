@@ -43,6 +43,7 @@ const LIGHTING_PRESETS = [
 
 // Exhaustive RB3 post-processing effect list
 const POST_PROCESSING_PRESETS = [
+  'fade_in_from_black', 'fade_out_to_black',
   'ProFilm_a.pp', 'ProFilm_b.pp', 'ProFilm_mirror_a.pp', 'ProFilm_psychedelic_blue_red.pp',
   'bloom.pp', 'bright.pp',
   'clean_trails.pp', 'video_trails.pp', 'flicker_trails.pp', 'desat_posterize_trails.pp', 'space_woosh.pp',
@@ -913,11 +914,11 @@ function Playhead({
     }
   }, [isDragging, pps, onSeek])
 
-  if (x < -10) return <></>
+  if (x < 0) return <></>
   return (
     <div
       className={`video-playhead ${isDragging ? 'dragging' : ''}`}
-      style={{ left: 80 + x, height }}
+      style={{ left: 120 + x, height }}
       onMouseDown={handleMouseDown}
     >
       <div className="video-playhead-head" />
@@ -2284,7 +2285,7 @@ export function VideoEditor(): React.JSX.Element {
           display: 'flex',
           alignItems: 'center',
           gap: 8,
-          padding: '4px 10px 4px 88px',
+          padding: '4px 10px 4px 128px',
           background: '#141422',
           borderTop: '1px solid rgba(255, 255, 255, 0.08)'
         }}
