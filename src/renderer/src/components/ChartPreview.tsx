@@ -118,6 +118,7 @@ function VenueCameraController({
 function BackgroundVideo({ songId, cssFilter = 'none' }: { songId: string; cssFilter?: string }): React.JSX.Element | null {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [videoSync, setVideoSync] = useState<VideoSync>({ clips: [], offsetMs: 0, trimStartMs: 0, trimEndMs: 0 })
+  const videoAudioMuted = useUIStore((s) => s.videoAudioMuted)
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTick, setCurrentTick] = useState(0)
   const [tempoEvents, setTempoEvents] = useState<TempoEvent[]>([{ tick: 0, bpm: 120 }])
@@ -240,7 +241,7 @@ function BackgroundVideo({ songId, cssFilter = 'none' }: { songId: string; cssFi
       ref={videoRef}
       className="chart-preview-video"
       src={blobUrl}
-      muted
+      muted={videoAudioMuted}
       playsInline
       preload="auto"
       style={{ filter: cssFilter }}

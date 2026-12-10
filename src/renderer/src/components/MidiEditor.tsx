@@ -3219,6 +3219,26 @@ export function MidiEditor(): React.JSX.Element {
       const laneIndex = Math.floor(y / MIDI_EDITOR_CONFIG.rowHeight)
       const lane = lanes[laneIndex]
 
+      // Right-click in select or place (pencil) mode deletes the note under the cursor
+      if (e.button === 2 && (tool === 'select' || tool === 'place')) {
+        e.preventDefault()
+        if (lane) {
+          const hitPad = Math.max(120, 480 / snapDivision / 2)
+          const target = songStore.getState().song.notes.find(
+            (n) =>
+              n.instrument === instrument &&
+              n.difficulty === activeDifficulty &&
+              getEditorLaneForNote(n) === lane &&
+              clickTick >= n.tick - hitPad &&
+              clickTick <= n.tick + n.duration + hitPad
+          )
+          if (target) {
+            songStore.getState().deleteNote(target.id)
+          }
+        }
+        return
+      }
+
       if (tool === 'select') {
         // Check if clicking on an already-selected note â€” start move instead of box-select
         const selectedIds = new Set(songStore.getState().selectedNoteIds)
@@ -4437,6 +4457,7 @@ export function MidiEditor(): React.JSX.Element {
                       className="midi-grid-area"
                       style={{ minWidth: dimensions.width, height: noteAreaHeight, cursor: gridCursor }}
                       onMouseDown={isPitchBased ? undefined : (e) => handleGridMouseDown(e, instrument, lanes as string[])}
+                      onContextMenu={isPitchBased ? undefined : (e) => e.preventDefault()}
                       onWheel={handleNotesScroll}
                     >
                       <Grid

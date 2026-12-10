@@ -260,7 +260,35 @@
 }
 
 .video-clip {
-  background: linear-gradient(135deg, #4488ff 0%, #2255aa 100%);
+  background: linear-gradient(135deg, #2b5fc7 0%, #1a3b82 100%);
+  position: absolute;
+  overflow: hidden;
+}
+
+.video-clip-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 4;
+  cursor: ew-resize;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 0.12s ease;
+}
+
+.video-clip-handle:hover,
+.video-clip.selected .video-clip-handle {
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.video-clip-handle-left {
+  left: 0;
+  border-right: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.video-clip-handle-right {
+  right: 0;
+  border-left: 1px solid rgba(0, 0, 0, 0.35);
 }
 
 .venue-event-lighting {

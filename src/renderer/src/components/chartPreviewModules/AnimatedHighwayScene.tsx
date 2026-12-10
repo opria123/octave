@@ -1,10 +1,25 @@
 // Animated Highway Scene - Main 3D scene orchestrator
-import { useCallback, useRef, useContext, useMemo, useEffect } from 'react'
+import { useCallback, useRef, useContext, useMemo, useEffect, useState } from 'react'
 import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
 import { useStore } from 'zustand'
 import { getSongStore, useSettingsStore, useUIStore } from '../../stores'
-import { BASE_PIXELS_PER_TICK, TRACK_WIDTH, STRIKE_LINE_POS, HIGHWAY_LENGTH, HIT_EFFECT_TICKS, FRET_PRESS_TICKS, computeProKeysViewStart } from './constants'
+import { tickToSeconds, secondsToTickFloat, getPlaybackTime } from '../../services/audioService'
+import { drainLiveNoteHits, getLiveHeldLanes, subscribeLiveInput } from '../../services/liveInputFeedback'
+import {
+  BASE_PIXELS_PER_TICK,
+  TRACK_WIDTH,
+  STRIKE_LINE_POS,
+  HIGHWAY_LENGTH,
+  HIT_EFFECT_TICKS,
+  FRET_PRESS_TICKS,
+  GUITAR_COLORS,
+  DRUM_COLORS,
+  DRUM_KICK_COLOR,
+  getLaneConfig,
+  getFretX,
+  computeProKeysViewStart
+} from './constants'
 import { HighwayAssetsContext } from './AssetProvider'
 import { Highway } from './Highway'
 import { Strikeline } from './Strikeline'
@@ -69,6 +84,7 @@ function getLabelTexture(instrument: string): THREE.CanvasTexture {
   return tex
 }
 
+
 // Track label sprite rendered above the strikeline
 function TrackLabel({ instrument, offsetX }: { instrument: string; offsetX: number }): React.JSX.Element {
   const tex = useMemo(() => getLabelTexture(instrument), [instrument])
@@ -105,9 +121,41 @@ export function AnimatedHighwayScene({
   const sourceFormat = useStore(store, (s) => s.song.sourceFormat)
   const snapDivision = useStore(store, (s) => s.snapDivision)
   const isPlaying = useStore(store, (s) => s.isPlaying)
+  
+  const { videoOffsetMs } = useSettingsStore()
+  const [smoothPlayTick, setSmoothPlayTick] = useState<number | null>(null)
+  const [, setLiveInputRevision] = useState(0)
+
+  // Re-render 3D scene immediately when live controller frets are pressed/strummed
+  useEffect(() => {
+    return subscribeLiveInput(() => setLiveInputRevision((v) => v + 1))
+  }, [])
+
+  // Drive native 60–120fps highway scrolling directly from the AudioContext clock
+  // without re-rendering 2D DOM panels (MidiEditor / Toolbar).
+  useFrame(() => {
+    if (!isPlaying) {
+      if (smoothPlayTick !== null) setSmoothPlayTick(null)
+      return
+    }
+    const audioSec = getPlaybackTime(songId)
+    if (audioSec !== null) {
+      const shiftedSec = Math.max(0, audioSec + videoOffsetMs / 1000)
+      const nextTick = secondsToTickFloat(shiftedSec, tempoEvents)
+      setSmoothPlayTick(nextTick)
+    } else if (videoOffsetMs !== 0) {
+      const shiftedSec = Math.max(0, tickToSeconds(currentTick, tempoEvents) + videoOffsetMs / 1000)
+      setSmoothPlayTick(secondsToTickFloat(shiftedSec, tempoEvents))
+    } else if (smoothPlayTick !== null) {
+      setSmoothPlayTick(null)
+    }
+  })
+
+  const displayTick = isPlaying && smoothPlayTick !== null ? smoothPlayTick : currentTick
   const assets = useContext(HighwayAssetsContext)
   const { highwaySpeed: _highwaySpeed, leftyFlip, waveformAudioSourcePath } = useSettingsStore()
   const showHighwayWaveform = useUIStore((s) => s.showHighwayWaveform)
+  const recordingState = useUIStore((s) => s.recordingState)
 
   const pixelsPerTick = BASE_PIXELS_PER_TICK
 
@@ -135,9 +183,49 @@ export function AnimatedHighwayScene({
   }
   wasPlayingRef.current = isPlaying
 
+  const instrumentArray = useMemo(
+    () => Array.from(visibleInstruments).filter((i) => i !== 'vocals'),
+    [visibleInstruments]
+  )
+
+  // Drain live recorded note hits to spawn Clone Hero hit bursts right on the strikeline
+  const liveHits = drainLiveNoteHits()
+  if (liveHits.length > 0) {
+    for (const hit of liveHits) {
+      const idx = instrumentArray.findIndex((i) => i === hit.instrument)
+      const targetIdx = idx >= 0 ? idx : 0
+      const targetInst = instrumentArray[targetIdx] ?? hit.instrument
+      const instKey = `${targetInst}-${targetIdx}`
+      const renderType = targetInst === 'drums' ? 'drums' : 'guitar'
+      const { laneCount } = getLaneConfig(renderType)
+      const isKick = hit.laneIndex < 0
+      const color =
+        targetInst === 'drums'
+          ? isKick
+            ? DRUM_KICK_COLOR
+            : DRUM_COLORS[hit.laneIndex] ?? '#FFFFFF'
+          : isKick
+            ? '#C800FF'
+            : GUITAR_COLORS[hit.laneIndex] ?? '#FFFFFF'
+      const x = isKick ? 0 : getFretX(hit.laneIndex, laneCount)
+      hitEffectsRef.current = [
+        ...hitEffectsRef.current.slice(-20),
+        {
+          id: hit.id,
+          instrumentKey: instKey,
+          laneIndex: hit.laneIndex,
+          color,
+          startTick: displayTick,
+          endTick: displayTick + 40,
+          x
+        }
+      ]
+    }
+  }
+
   // Expire old hit effects
   const activeEffects = hitEffectsRef.current.filter(
-    (e) => currentTick - e.startTick < HIT_EFFECT_TICKS
+    (e) => displayTick - e.startTick < HIT_EFFECT_TICKS && displayTick >= e.startTick - 20
   )
   hitEffectsRef.current = activeEffects
 
@@ -174,9 +262,9 @@ export function AnimatedHighwayScene({
     [songId]
   )
 
-  // Keep currentTick in a ref so handleNoteHit doesn't recreate closures every tick
-  const currentTickRef = useRef(currentTick)
-  currentTickRef.current = currentTick
+  // Keep displayTick in a ref so handleNoteHit doesn't recreate closures every tick
+  const currentTickRef = useRef(displayTick)
+  currentTickRef.current = displayTick
 
   const handleNoteHit = useCallback(
     (instrumentKey: string) =>
@@ -206,10 +294,6 @@ export function AnimatedHighwayScene({
 
   // Layout — scale tracks to fit when many are visible
   const highwayGap = 0.6
-  const instrumentArray = useMemo(
-    () => Array.from(visibleInstruments).filter((i) => i !== 'vocals'),
-    [visibleInstruments]
-  )
 
   // Pre-filter pro keys notes once instead of every render inside the map
   const proKeysNotes = useMemo(
@@ -260,23 +344,36 @@ export function AnimatedHighwayScene({
         if (rawPresses.length !== lanePresses.length) {
           pressedLanesRef.current.set(
             instrumentKey,
-            rawPresses.filter((l) => currentTick - l.endTick < FRET_PRESS_TICKS)
+            rawPresses.filter((l) => displayTick - l.endTick < FRET_PRESS_TICKS)
           )
+        }
+
+        // Merge live controller fret presses while Armed or Recording (Clone Hero feel!)
+        if (recordingState !== 'idle') {
+          const liveHeld = getLiveHeldLanes()
+          for (const heldIdx of liveHeld) {
+            const existingIdx = lanePresses.findIndex((p) => p.index === heldIdx)
+            if (existingIdx >= 0) {
+              lanePresses[existingIdx] = { index: heldIdx, brightness: 1.0 }
+            } else {
+              lanePresses.push({ index: heldIdx, brightness: 1.0 })
+            }
+          }
         }
 
         return (
           <group key={instrument}>
             <TrackLabel instrument={instrument} offsetX={offsetX} />
-            <Highway instrumentType={instrumentType} offsetX={offsetX} currentTick={currentTick} pixelsPerTick={pixelsPerTick} proKeysViewStart={proKeysViewStart} />
-            <Strikeline instrumentType={instrumentType} offsetX={offsetX} pressedLanes={lanePresses} />
-            <BeatGrid currentTick={currentTick} ticksPerBeat={480} pixelsPerTick={pixelsPerTick} offsetX={offsetX} tempoEvents={tempoEvents} />
+            <Highway instrumentType={instrumentType} offsetX={offsetX} currentTick={displayTick} pixelsPerTick={pixelsPerTick} proKeysViewStart={proKeysViewStart} />
+            <Strikeline instrumentType={instrumentType} offsetX={offsetX} pressedLanes={lanePresses} recordingState={recordingState} />
+            <BeatGrid currentTick={displayTick} ticksPerBeat={480} pixelsPerTick={pixelsPerTick} offsetX={offsetX} tempoEvents={tempoEvents} />
             {waveform && (
-              <HighwayWaveform waveform={waveform} currentTick={currentTick} pixelsPerTick={pixelsPerTick} offsetX={offsetX} />
+              <HighwayWaveform waveform={waveform} currentTick={displayTick} pixelsPerTick={pixelsPerTick} offsetX={offsetX} />
             )}
             <StarPowerOverlay
               phrases={starPowerPhrases}
               instrument={instrument}
-              currentTick={currentTick}
+              currentTick={displayTick}
               pixelsPerTick={pixelsPerTick}
               offsetX={offsetX}
               songId={songId}
@@ -286,7 +383,7 @@ export function AnimatedHighwayScene({
             <SoloOverlay
               sections={soloSections}
               instrument={instrument}
-              currentTick={currentTick}
+              currentTick={displayTick}
               pixelsPerTick={pixelsPerTick}
               offsetX={offsetX}
               songId={songId}
@@ -295,7 +392,7 @@ export function AnimatedHighwayScene({
             />
             <NotesRenderer
               notes={notes}
-              currentTick={currentTick}
+              currentTick={displayTick}
               selectedNoteIds={selectedNoteIds}
               instrument={instrument}
               difficulty={activeDifficulty}
@@ -313,7 +410,7 @@ export function AnimatedHighwayScene({
               offsetX={offsetX}
               instrument={instrument}
               difficulty={activeDifficulty}
-              currentTick={currentTick}
+              currentTick={displayTick}
               pixelsPerTick={pixelsPerTick}
               songId={songId}
               editTool={editTool}
@@ -323,7 +420,7 @@ export function AnimatedHighwayScene({
             />
             <HitEffectsGroup
               effects={activeEffects.filter((e) => e.instrumentKey === instrumentKey)}
-              currentTick={currentTick}
+              currentTick={displayTick}
               offsetX={offsetX}
             />
           </group>

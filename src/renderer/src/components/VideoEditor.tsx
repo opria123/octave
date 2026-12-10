@@ -285,13 +285,14 @@ function WaveformCanvas({
 }
 
 function AudioTrack({
-  songId, scrollX, zoom, width, clips, selectedClipId, onSelectClip, onMoveClip
+  songId, scrollX, zoom, width, clips, selectedClipId, onSelectClip, onMoveClip, onDragSession
 }: {
   songId: string; scrollX: number; zoom: number; width: number
   clips: AudioClip[]
   selectedClipId: string | null
   onSelectClip: (id: string | null) => void
   onMoveClip: (clipId: string, newStartMs: number) => void
+  onDragSession?: (active: boolean) => void
 }): React.JSX.Element {
   const [sources, setSources] = useState(() => getAudioSources(songId))
   const [dragInfo, setDragInfo] = useState<{ clipId: string; startX: number; origStartMs: number } | null>(null)
@@ -314,8 +315,9 @@ function AudioTrack({
   const handleClipMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>, clip: AudioClip) => {
     e.stopPropagation()
     onSelectClip(clip.id)
+    onDragSession?.(true)
     setDragInfo({ clipId: clip.id, startX: e.clientX, origStartMs: clip.startMs })
-  }, [onSelectClip])
+  }, [onSelectClip, onDragSession])
 
   useEffect(() => {
     if (!dragInfo) return
@@ -323,14 +325,17 @@ function AudioTrack({
       const deltaMs = (e.clientX - dragInfo.startX) / ppm
       onMoveClip(dragInfo.clipId, Math.max(0, dragInfo.origStartMs + deltaMs))
     }
-    const handleUp = (): void => setDragInfo(null)
+    const handleUp = (): void => {
+      setDragInfo(null)
+      onDragSession?.(false)
+    }
     window.addEventListener('mousemove', handleMove)
     window.addEventListener('mouseup', handleUp)
     return () => {
       window.removeEventListener('mousemove', handleMove)
       window.removeEventListener('mouseup', handleUp)
     }
-  }, [dragInfo, ppm, onMoveClip])
+  }, [dragInfo, ppm, onMoveClip, onDragSession])
 
   const laidOutClips = useMemo(() => {
     const sorted = [...clips].sort((a, b) => a.startMs - b.startMs)
@@ -395,37 +400,111 @@ function AudioTrack({
 }
 
 function VideoTrack({
-  videoPath, clips, scrollX, zoom, width,
-  selectedClipId, onSelectClip, onMoveClip
+  videoPath, videoBuffer, totalVideoDurationMs, clips, scrollX, zoom, width,
+  selectedClipId, onSelectClip, onUpdateClip, onDragSession
 }: {
-  videoPath?: string; clips: VideoClip[]; scrollX: number; zoom: number; width: number
-  selectedClipId: string | null; onSelectClip: (id: string | null) => void
-  onMoveClip: (id: string, newStartMs: number) => void
+  videoPath?: string
+  videoBuffer: AudioBuffer | null
+  totalVideoDurationMs: number
+  clips: VideoClip[]
+  scrollX: number
+  zoom: number
+  width: number
+  selectedClipId: string | null
+  onSelectClip: (id: string | null) => void
+  onUpdateClip: (id: string, updates: Partial<VideoClip>) => void
+  onDragSession?: (active: boolean) => void
 }): React.JSX.Element {
-  const [dragInfo, setDragInfo] = useState<{ clipId: string; startX: number; origMs: number } | null>(null)
+  const [dragInfo, setDragInfo] = useState<{
+    mode: 'move' | 'trim-left' | 'trim-right'
+    clipId: string
+    startX: number
+    origStartMs: number
+    origSourceStartMs: number
+    origDurationMs: number
+  } | null>(null)
   const pps = VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom
   const ppm = pps / 1000
 
-  const handleClipMouseDown = useCallback((e: React.MouseEvent, clip: VideoClip) => {
-    e.stopPropagation()
-    onSelectClip(clip.id)
-    setDragInfo({ clipId: clip.id, startX: e.clientX, origMs: clip.startMs })
-  }, [onSelectClip])
+  const startClipDrag = useCallback(
+    (e: React.MouseEvent, clip: VideoClip, mode: 'move' | 'trim-left' | 'trim-right') => {
+      e.stopPropagation()
+      onSelectClip(clip.id)
+      onDragSession?.(true)
+      setDragInfo({
+        mode,
+        clipId: clip.id,
+        startX: e.clientX,
+        origStartMs: clip.startMs,
+        origSourceStartMs: clip.sourceStartMs,
+        origDurationMs: clip.durationMs
+      })
+    },
+    [onSelectClip, onDragSession]
+  )
 
   useEffect(() => {
     if (!dragInfo) return
+    const minDur = 150
+    const maxSourceMs = totalVideoDurationMs > 0 ? totalVideoDurationMs : dragInfo.origSourceStartMs + dragInfo.origDurationMs + 3_600_000
+
     const handleMove = (e: MouseEvent): void => {
-      const deltaMs = (e.clientX - dragInfo.startX) / ppm
-      onMoveClip(dragInfo.clipId, Math.max(0, dragInfo.origMs + deltaMs))
+      const deltaMs = Math.round((e.clientX - dragInfo.startX) / ppm)
+
+      if (dragInfo.mode === 'move') {
+        const rawStart = dragInfo.origStartMs + deltaMs
+        if (rawStart >= 0) {
+          if (!e.altKey && dragInfo.origStartMs === 0 && dragInfo.origSourceStartMs > 0 && deltaMs > 0) {
+            const untrim = Math.min(dragInfo.origSourceStartMs, deltaMs)
+            const remStart = deltaMs - untrim
+            const newSourceStart = dragInfo.origSourceStartMs - untrim
+            const newDur = Math.min(maxSourceMs - newSourceStart, dragInfo.origDurationMs + untrim)
+            onUpdateClip(dragInfo.clipId, {
+              startMs: remStart,
+              sourceStartMs: newSourceStart,
+              durationMs: Math.max(minDur, newDur)
+            })
+          } else {
+            onUpdateClip(dragInfo.clipId, { startMs: rawStart })
+          }
+        } else {
+          // Slip-trim past 0s: dragging left past 0.0s smoothly trims into sourceStartMs
+          const trimIntoSource = -rawStart
+          const maxTrim = Math.max(0, dragInfo.origDurationMs - minDur)
+          const clampedTrim = Math.min(maxTrim, trimIntoSource)
+          onUpdateClip(dragInfo.clipId, {
+            startMs: 0,
+            sourceStartMs: dragInfo.origSourceStartMs + clampedTrim,
+            durationMs: Math.max(minDur, dragInfo.origDurationMs - clampedTrim)
+          })
+        }
+      } else if (dragInfo.mode === 'trim-left') {
+        const minShift = Math.max(-dragInfo.origStartMs, -dragInfo.origSourceStartMs)
+        const maxShift = dragInfo.origDurationMs - minDur
+        const shift = Math.max(minShift, Math.min(maxShift, deltaMs))
+        onUpdateClip(dragInfo.clipId, {
+          startMs: dragInfo.origStartMs + shift,
+          sourceStartMs: dragInfo.origSourceStartMs + shift,
+          durationMs: dragInfo.origDurationMs - shift
+        })
+      } else if (dragInfo.mode === 'trim-right') {
+        const maxDur = Math.max(minDur, maxSourceMs - dragInfo.origSourceStartMs)
+        const nextDur = Math.max(minDur, Math.min(maxDur, dragInfo.origDurationMs + deltaMs))
+        onUpdateClip(dragInfo.clipId, { durationMs: nextDur })
+      }
     }
-    const handleUp = (): void => setDragInfo(null)
+
+    const handleUp = (): void => {
+      setDragInfo(null)
+      onDragSession?.(false)
+    }
     window.addEventListener('mousemove', handleMove)
     window.addEventListener('mouseup', handleUp)
     return () => {
       window.removeEventListener('mousemove', handleMove)
       window.removeEventListener('mouseup', handleUp)
     }
-  }, [dragInfo, ppm, onMoveClip])
+  }, [dragInfo, ppm, onUpdateClip, onDragSession, totalVideoDurationMs])
 
   return (
     <div className="video-track">
@@ -433,24 +512,45 @@ function VideoTrack({
       <div className="video-track-timeline" style={{ width }} onClick={() => onSelectClip(null)}>
         {videoPath && clips.length > 0 ? clips.map((clip) => {
           const clipX = clip.startMs * ppm - scrollX
-          const clipW = Math.max(10, clip.durationMs * ppm)
+          const clipW = Math.max(14, clip.durationMs * ppm)
           return (
             <div
               key={clip.id}
               className={`video-clip ${clip.id === selectedClipId ? 'selected' : ''} ${dragInfo?.clipId === clip.id ? 'dragging' : ''}`}
               style={{ left: clipX, width: clipW }}
-              onMouseDown={(e) => handleClipMouseDown(e, clip)}
+              onMouseDown={(e) => startClipDrag(e, clip, 'move')}
               onClick={(e) => e.stopPropagation()}
+              title="Drag body to slide (drag left past 0s to trim intro) • Drag left/right edges to trim"
             >
+              <div
+                className="video-clip-handle video-clip-handle-left"
+                onMouseDown={(e) => startClipDrag(e, clip, 'trim-left')}
+                title="Drag to trim clip start"
+              />
+              {videoBuffer && (
+                <WaveformCanvas
+                  buffer={videoBuffer}
+                  width={clipW}
+                  height={36}
+                  sourceStartMs={clip.sourceStartMs}
+                  durationMs={clip.durationMs}
+                  color="rgba(134, 239, 172, 0.72)"
+                />
+              )}
               <div className="video-clip-content">
                 <span className="video-clip-name">
                   {(clip.sourceStartMs / 1000).toFixed(1)}s - {((clip.sourceStartMs + clip.durationMs) / 1000).toFixed(1)}s
                 </span>
               </div>
+              <div
+                className="video-clip-handle video-clip-handle-right"
+                onMouseDown={(e) => startClipDrag(e, clip, 'trim-right')}
+                title="Drag to trim clip end"
+              />
             </div>
           )
         }) : (
-          <div className="video-track-empty"><span>No video loaded. Use Import File or Import URL.</span></div>
+          <div className="video-track-empty"><span>No video loaded. Use Import File or YouTube / URL.</span></div>
         )}
       </div>
     </div>
@@ -782,18 +882,20 @@ function Playhead({
 }
 
 function URLImportModal({
-  onSubmit, onCancel, isDownloading, downloadProgress
+  onSubmit, onCancel, isDownloading, isSyncing, downloadProgress
 }: {
-  onSubmit: (url: string) => void; onCancel: () => void
-  isDownloading: boolean; downloadProgress: number
+  onSubmit: (url: string, autoSync: boolean) => void; onCancel: () => void
+  isDownloading: boolean; isSyncing: boolean; downloadProgress: number
 }): React.JSX.Element {
   const [url, setUrl] = useState('')
+  const [autoSync, setAutoSync] = useState(true)
+  const busy = isDownloading || isSyncing
   return (
-    <div className="video-url-modal-overlay" onClick={isDownloading ? undefined : onCancel}>
+    <div className="video-url-modal-overlay" onClick={busy ? undefined : onCancel}>
       <div className="video-url-modal" onClick={(e) => e.stopPropagation()}>
-        <h3>Import Video from URL</h3>
+        <h3>Import &amp; Auto-Sync YouTube / Video URL</h3>
         <p style={{ fontSize: 12, color: '#888', margin: '0 0 8px' }}>
-          Supports YouTube, Vimeo, and direct video URLs. Requires yt-dlp installed.
+          Downloads via yt-dlp into the song folder and automatically aligns the video to the song audio.
         </p>
         <input
           type="text"
@@ -801,23 +903,41 @@ function URLImportModal({
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           autoFocus
-          disabled={isDownloading}
+          disabled={busy}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && url.trim() && !isDownloading) onSubmit(url.trim())
+            if (e.key === 'Enter' && url.trim() && !busy) onSubmit(url.trim(), autoSync)
           }}
         />
-        {isDownloading && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: 12, color: '#ccc', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={autoSync}
+            disabled={busy}
+            onChange={(e) => setAutoSync(e.target.checked)}
+          />
+          Auto-sync video audio to song after download
+        </label>
+        {busy && (
           <div style={{ marginTop: 8 }}>
             <div style={{ height: 4, background: '#333', borderRadius: 2, overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${downloadProgress}%`, background: '#4488FF', transition: 'width 0.3s' }} />
+              <div
+                style={{
+                  height: '100%',
+                  width: isSyncing ? '100%' : `${downloadProgress}%`,
+                  background: isSyncing ? '#22c55e' : '#4488FF',
+                  transition: 'width 0.3s'
+                }}
+              />
             </div>
-            <span style={{ fontSize: 11, color: '#888' }}>Downloading... {Math.round(downloadProgress)}%</span>
+            <span style={{ fontSize: 11, color: '#888' }}>
+              {isSyncing ? 'Analyzing audio & syncing to song...' : `Downloading... ${Math.round(downloadProgress)}%`}
+            </span>
           </div>
         )}
         <div className="video-url-modal-actions">
-          <button onClick={onCancel} disabled={isDownloading}>Cancel</button>
-          <button disabled={!url.trim() || isDownloading} onClick={() => onSubmit(url.trim())}>
-            {isDownloading ? 'Downloading...' : 'Import'}
+          <button onClick={onCancel} disabled={busy}>Cancel</button>
+          <button disabled={!url.trim() || busy} onClick={() => onSubmit(url.trim(), autoSync)}>
+            {isSyncing ? 'Syncing...' : isDownloading ? 'Downloading...' : 'Import & Sync'}
           </button>
         </div>
       </div>
@@ -838,6 +958,15 @@ export function VideoEditor(): React.JSX.Element {
   const [exportProgress, setExportProgress] = useState<number | null>(null)
   const [downloadProgress, setDownloadProgress] = useState(0)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false)
+  const [isBakingMuted, setIsBakingMuted] = useState(false)
+  const [syncStatusBanner, setSyncStatusBanner] = useState<string | null>(null)
+  const [lockNotesToMusic, setLockNotesToMusic] = useState(true)
+  const [videoAudioBuffer, setVideoAudioBuffer] = useState<AudioBuffer | null>(null)
+  const [probedVideoDurationMs, setProbedVideoDurationMs] = useState<number>(0)
+  const videoAudioMuted = useUIStore((state) => state.videoAudioMuted)
+  const toggleVideoAudioMuted = useUIStore((state) => state.toggleVideoAudioMuted)
+  const setVideoAudioMuted = useUIStore((state) => state.setVideoAudioMuted)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [selectedAudioClipId, setSelectedAudioClipId] = useState<string | null>(null)
 
@@ -946,6 +1075,58 @@ export function VideoEditor(): React.JSX.Element {
     return () => { cancelled = true }
   }, [videoSync.videoPath, songDuration, activeSongId])
 
+  // Seed default audio clips on the timeline whenever audio loads so the music can always be moved (with notes locked)
+  useEffect(() => {
+    if (!activeSongId) return
+    const seedDefaultClips = (): void => {
+      const store = getSongStore(activeSongId)
+      const currentClips = store.getState().song.audioSync.clips
+      if (currentClips.length > 0) return
+      const sources = getAudioSources(activeSongId)
+      if (sources.length === 0) return
+      store.getState().updateAudioSync({
+        clips: sources.map((src, idx) => ({
+          id: `default-audio-${idx}`,
+          filePath: src.filePath,
+          filename: src.filename,
+          startMs: 0,
+          sourceStartMs: 0,
+          durationMs: Math.round(src.duration * 1000)
+        }))
+      })
+    }
+    seedDefaultClips()
+    return onAudioLoaded(activeSongId, seedDefaultClips)
+  }, [activeSongId])
+
+  // Decode video audio buffer for visual waveform inside VideoTrack (makes peak-to-peak cutting/syncing effortless)
+  useEffect(() => {
+    const vPath = videoSync.videoPath
+    if (!vPath || vPath.startsWith('http')) {
+      setVideoAudioBuffer(null)
+      return
+    }
+    let cancelled = false
+    const protocolUrl = `song-file://${encodeURIComponent(vPath)}`
+    fetch(protocolUrl)
+      .then((res) => res.arrayBuffer())
+      .then(async (arr) => {
+        if (cancelled) return
+        const ctx = new OfflineAudioContext(1, 1, 8000)
+        const decoded = await ctx.decodeAudioData(arr)
+        if (!cancelled) {
+          setVideoAudioBuffer(decoded)
+          setProbedVideoDurationMs(Math.round(decoded.duration * 1000))
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setVideoAudioBuffer(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [videoSync.videoPath])
+
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
@@ -996,7 +1177,125 @@ export function VideoEditor(): React.JSX.Element {
     }
   }, [activeSongId])
 
-  const handleImportUrl = useCallback(async (url: string) => {
+  const applyVideoLeadOffset = useCallback(
+    (leadMs: number, explicitVideoPath?: string, explicitTotalDurationMs?: number) => {
+      if (!activeSongId) return
+      const store = getSongStore(activeSongId)
+      const currentVs = store.getState().song.videoSync
+      const targetVideoPath = explicitVideoPath ?? currentVs.videoPath
+      if (!targetVideoPath) return
+
+      const firstClip = currentVs.clips[0]
+      const inferredTotalMs =
+        explicitTotalDurationMs && explicitTotalDurationMs > 0
+          ? explicitTotalDurationMs
+          : firstClip
+            ? firstClip.sourceStartMs + firstClip.durationMs
+            : Math.max(60_000, Math.round(songDuration * 1000))
+
+      const roundedLead = Math.round(leadMs)
+      const sourceStartMs = Math.max(0, roundedLead)
+      const startMs = roundedLead < 0 ? -roundedLead : 0
+      const durationMs = Math.max(1000, inferredTotalMs - sourceStartMs)
+
+      store.getState().updateVideoSync({
+        videoPath: targetVideoPath,
+        offsetMs: roundedLead,
+        clips: [
+          {
+            id: firstClip?.id ?? `clip-${Date.now()}`,
+            startMs,
+            sourceStartMs,
+            durationMs
+          }
+        ]
+      })
+    },
+    [activeSongId, songDuration]
+  )
+
+  const runAutoSyncForVideo = useCallback(
+    async (explicitVideoPath?: string) => {
+      if (!activeSongId) return
+      const store = getSongStore(activeSongId)
+      const songPath = store.getState().song.folderPath
+      const vPath = explicitVideoPath ?? store.getState().song.videoSync.videoPath
+      if (!vPath || vPath.startsWith('http')) {
+        setSyncStatusBanner('Auto-sync requires a local or downloaded video file.')
+        return
+      }
+
+      setIsAutoSyncing(true)
+      setSyncStatusBanner('Analyzing video & song audio to find best sync...')
+      try {
+        const syncRes = await window.api.autoSyncVideo(songPath, vPath)
+        if (syncRes.success && syncRes.videoLeadMs !== undefined) {
+          applyVideoLeadOffset(syncRes.videoLeadMs, vPath, syncRes.videoDurationMs)
+          const confPct = Math.round((syncRes.confidence ?? 0) * 100)
+          const secStr = (syncRes.videoLeadMs / 1000).toFixed(2)
+          setSyncStatusBanner(
+            `Auto-synced: ${syncRes.videoLeadMs >= 0 ? '+' : ''}${secStr}s (${syncRes.videoLeadMs} ms) • match ${confPct}%. Unmute briefly to check, nudge if needed, then click Mute & Bake MP4.`
+          )
+        } else {
+          setSyncStatusBanner(`Auto-sync could not match audio: ${syncRes.error || 'Unknown error'}`)
+        }
+      } catch (err) {
+        setSyncStatusBanner(`Auto-sync error: ${err instanceof Error ? err.message : String(err)}`)
+      } finally {
+        setIsAutoSyncing(false)
+      }
+    },
+    [activeSongId, applyVideoLeadOffset]
+  )
+
+  const currentVideoLeadMs = useMemo(() => {
+    const first = videoSync.clips[0]
+    if (!first) return videoSync.offsetMs || 0
+    return Math.round(first.sourceStartMs - first.startMs)
+  }, [videoSync.clips, videoSync.offsetMs])
+
+  const handleBakeMutedVideo = useCallback(async () => {
+    if (!activeSongId || !videoSync.videoPath || videoSync.videoPath.startsWith('http')) return
+    const store = getSongStore(activeSongId)
+    const songPath = store.getState().song.folderPath
+    const vPath = videoSync.videoPath
+
+    setIsBakingMuted(true)
+    setSyncStatusBanner('Baking cuts, sync trim & muting audio into video.mp4...')
+    try {
+      const res = await window.api.bakeSyncedMutedVideo(
+        songPath,
+        vPath,
+        currentVideoLeadMs,
+        videoSync.clips
+      )
+      if (res.success) {
+        setVideoAudioMuted(true)
+        setVideoAudioBuffer(null)
+        const startMs = res.residualStartMs ?? 0
+        const durMs = res.videoDurationMs && res.videoDurationMs > 0 ? res.videoDurationMs : Math.round(songDuration * 1000)
+        setProbedVideoDurationMs(durMs)
+        // Briefly clear and restore videoPath so ChartPreview reloads the freshly baked MP4 blob
+        store.getState().updateVideoSync({ videoPath: undefined, clips: [], offsetMs: 0 })
+        window.setTimeout(() => {
+          store.getState().updateVideoSync({
+            videoPath: vPath,
+            offsetMs: -startMs,
+            clips: [{ id: `clip-${Date.now()}`, startMs, sourceStartMs: 0, durationMs: durMs }]
+          })
+        }, 40)
+        setSyncStatusBanner('Saved! Video audio stripped (muted) and all cuts/sync baked directly into video.mp4.')
+      } else {
+        setSyncStatusBanner(`Bake failed: ${res.error || 'Unknown error'}`)
+      }
+    } catch (err) {
+      setSyncStatusBanner(`Bake error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setIsBakingMuted(false)
+    }
+  }, [activeSongId, videoSync.videoPath, videoSync.clips, currentVideoLeadMs, setVideoAudioMuted, songDuration])
+
+  const handleImportUrl = useCallback(async (url: string, autoSync = true) => {
     if (!activeSongId) return
     const store = getSongStore(activeSongId)
     const songPath = store.getState().song.folderPath
@@ -1018,6 +1317,9 @@ export function VideoEditor(): React.JSX.Element {
 
       if (result.success && result.filePath) {
         store.getState().updateVideoSync({ videoPath: result.filePath, clips: [] })
+        if (autoSync) {
+          await runAutoSyncForVideo(result.filePath)
+        }
         setShowUrlModal(false)
       } else {
         alert(`Download failed: ${result.error || 'Unknown error'}\n\nMake sure yt-dlp is installed and the URL is valid.`)
@@ -1027,7 +1329,7 @@ export function VideoEditor(): React.JSX.Element {
       setIsDownloading(false)
       alert(`Download error: ${error}`)
     }
-  }, [activeSongId])
+  }, [activeSongId, runAutoSyncForVideo])
 
   const handleRemoveVideo = useCallback(() => {
     withSongStore((store) => {
@@ -1126,25 +1428,80 @@ export function VideoEditor(): React.JSX.Element {
     setSelectedAudioClipId(null)
   }, [selectedAudioClipId, withSongStore])
 
-  const handleMoveClip = useCallback((clipId: string, newStartMs: number) => {
+  const handleTrimStartToPlayhead = useCallback(() => {
+    if (!activeSongId || !videoSync.videoPath) return
+    const cutMs = Math.round(currentTime * 1000)
+    const store = getSongStore(activeSongId)
+    const currentVs = store.getState().song.videoSync
+    const idx = currentVs.clips.findIndex((c) => cutMs > c.startMs && cutMs < c.startMs + c.durationMs - 100)
+    if (idx < 0) return
+    const clip = currentVs.clips[idx]
+    const trimDelta = cutMs - clip.startMs
+    const nextClips = [...currentVs.clips]
+    nextClips[idx] = {
+      ...clip,
+      startMs: cutMs,
+      sourceStartMs: clip.sourceStartMs + trimDelta,
+      durationMs: clip.durationMs - trimDelta
+    }
+    store.getState().updateVideoSync({ clips: nextClips })
+  }, [activeSongId, currentTime, videoSync.videoPath])
+
+  const handleTrimEndToPlayhead = useCallback(() => {
+    if (!activeSongId || !videoSync.videoPath) return
+    const cutMs = Math.round(currentTime * 1000)
+    const store = getSongStore(activeSongId)
+    const currentVs = store.getState().song.videoSync
+    const idx = currentVs.clips.findIndex((c) => cutMs > c.startMs + 100 && cutMs < c.startMs + c.durationMs)
+    if (idx < 0) return
+    const clip = currentVs.clips[idx]
+    const nextClips = [...currentVs.clips]
+    nextClips[idx] = {
+      ...clip,
+      durationMs: cutMs - clip.startMs
+    }
+    store.getState().updateVideoSync({ clips: nextClips })
+  }, [activeSongId, currentTime, videoSync.videoPath])
+
+  const handleCloseVideoGaps = useCallback(() => {
+    if (!activeSongId || !videoSync.videoPath) return
+    const store = getSongStore(activeSongId)
+    const sorted = [...store.getState().song.videoSync.clips].sort((a, b) => a.startMs - b.startMs)
+    if (sorted.length === 0) return
+    let cursorMs = 0
+    const packed = sorted.map((clip) => {
+      const next = { ...clip, startMs: cursorMs }
+      cursorMs += clip.durationMs
+      return next
+    })
+    store.getState().updateVideoSync({ clips: packed })
+  }, [activeSongId, videoSync.videoPath])
+
+  const handleDragSession = useCallback(
+    (active: boolean) => {
+      if (!activeSongId) return
+      const store = getSongStore(activeSongId)
+      if (active) store.temporal.getState().pause()
+      else store.temporal.getState().resume()
+    },
+    [activeSongId]
+  )
+
+  const handleUpdateVideoClip = useCallback((clipId: string, updates: Partial<VideoClip>) => {
     withSongStore((store) => {
       store.getState().updateVideoSync({
-        clips: store.getState().song.videoSync.clips.map((clip) => (
-          clip.id === clipId ? { ...clip, startMs: Math.max(0, newStartMs) } : clip
-        ))
+        clips: store.getState().song.videoSync.clips.map((clip) =>
+          clip.id === clipId ? { ...clip, ...updates } : clip
+        )
       })
     })
   }, [withSongStore])
 
   const handleMoveAudioClip = useCallback((clipId: string, newStartMs: number) => {
     withSongStore((store) => {
-      store.getState().updateAudioSync({
-        clips: store.getState().song.audioSync.clips.map((clip) => (
-          clip.id === clipId ? { ...clip, startMs: Math.max(0, Math.round(newStartMs)) } : clip
-        ))
-      })
+      store.getState().moveAudioClipWithChartSync(clipId, newStartMs, lockNotesToMusic)
     })
-  }, [withSongStore])
+  }, [withSongStore, lockNotesToMusic])
 
   const handleSelectAudioClip = useCallback((clipId: string | null) => {
     setSelectedAudioClipId(clipId)
@@ -1478,7 +1835,19 @@ export function VideoEditor(): React.JSX.Element {
       <div className="video-toolbar">
         <button className="video-toolbar-button" onClick={handleImportFile} title="Import video from file">Import File</button>
         <button className="video-toolbar-button" onClick={handleImportAudio} title="Import an additional audio source onto the timeline">Add Audio</button>
-        <button className="video-toolbar-button" onClick={() => setShowUrlModal(true)} title="Import video from URL (YouTube, etc.)">Import URL</button>
+        <button
+          className="video-toolbar-button"
+          onClick={() => setLockNotesToMusic((v) => !v)}
+          title={
+            lockNotesToMusic
+              ? 'Notes Locked to Music: moving any audio clip shifts all mapped notes, vocals & tempos in lockstep (click to unlock)'
+              : 'Audio Unlocked: moving audio clips will not move charted notes (click to lock notes to music)'
+          }
+          style={lockNotesToMusic ? { borderColor: 'rgba(56, 189, 248, 0.65)', color: '#7dd3fc' } : undefined}
+        >
+          {lockNotesToMusic ? '🔗 Notes Locked' : '🔓 Audio Only'}
+        </button>
+        <button className="video-toolbar-button" onClick={() => setShowUrlModal(true)} title="Download & auto-sync YouTube or video URL">📺 YouTube / URL</button>
         <button className="video-toolbar-button" onClick={addLightingEvent} title="Add a lighting cue at the playhead">💡 Lighting</button>
         <button className="video-toolbar-button" onClick={addPostProcessingEvent} title="Add a post-processing effect at the playhead">✨ Post FX</button>
         <button className="video-toolbar-button" onClick={addStageEvent} title="Add a stage effect at the playhead">🎭 Stage FX</button>
@@ -1486,9 +1855,77 @@ export function VideoEditor(): React.JSX.Element {
         <button className="video-toolbar-button" onClick={addPerformerEvent} title="Add a performer spotlight/singalong event at the playhead">🎤 Performer</button>
         {videoSync.videoPath && (
           <>
-            <button className="video-toolbar-button video-toolbar-button-danger" onClick={handleRemoveVideo} title="Remove the imported video">Remove Video</button>
             <div className="video-toolbar-divider" />
-            <button className="video-toolbar-button" onClick={handleSplitAtPlayhead} title="Split the selected video clip at the playhead">Split</button>
+            <button
+              className="video-toolbar-button"
+              onClick={() => void runAutoSyncForVideo()}
+              disabled={isAutoSyncing || isBakingMuted}
+              title="Automatically align video audio (even live recordings) to the song's audio"
+            >
+              {isAutoSyncing ? '⏳ Syncing…' : '⚡ Auto-Sync'}
+            </button>
+            <button
+              className="video-toolbar-button"
+              onClick={() => applyVideoLeadOffset(currentVideoLeadMs - 100)}
+              title="Start video 100ms earlier relative to song"
+            >
+              -100ms
+            </button>
+            <button
+              className="video-toolbar-button"
+              onClick={() => applyVideoLeadOffset(currentVideoLeadMs - 20)}
+              title="Start video 20ms earlier relative to song"
+            >
+              -20ms
+            </button>
+            <input
+              className="video-info-input"
+              type="number"
+              step={10}
+              value={currentVideoLeadMs}
+              onChange={(e) => applyVideoLeadOffset(Number(e.target.value) || 0)}
+              title="Video lead offset in ms (positive = skip video intro, negative = delay video start)"
+              style={{ width: 74, textAlign: 'center' }}
+            />
+            <button
+              className="video-toolbar-button"
+              onClick={() => applyVideoLeadOffset(currentVideoLeadMs + 20)}
+              title="Skip 20ms further into video"
+            >
+              +20ms
+            </button>
+            <button
+              className="video-toolbar-button"
+              onClick={() => applyVideoLeadOffset(currentVideoLeadMs + 100)}
+              title="Skip 100ms further into video"
+            >
+              +100ms
+            </button>
+            <button
+              className="video-toolbar-button"
+              onClick={toggleVideoAudioMuted}
+              title={
+                videoAudioMuted
+                  ? 'Video audio is muted — click to hear video audio alongside song while checking sync'
+                  : 'Hearing live video audio — click to mute video audio'
+              }
+            >
+              {videoAudioMuted ? '🔇 Video Muted' : '🔊 Hear Video'}
+            </button>
+            <button
+              className="video-toolbar-button"
+              onClick={() => void handleBakeMutedVideo()}
+              disabled={isBakingMuted || isAutoSyncing}
+              title="Permanently strip the video's audio track (mute) and bake the current sync trim directly into video.mp4 for Clone Hero / YARG"
+            >
+              {isBakingMuted ? '⏳ Baking…' : '💾 Mute & Bake MP4'}
+            </button>
+            <div className="video-toolbar-divider" />
+            <button className="video-toolbar-button" onClick={handleSplitAtPlayhead} title="Split video clip at the playhead">✂ Split</button>
+            <button className="video-toolbar-button" onClick={handleTrimStartToPlayhead} title="Trim off the start of the video clip up to the playhead">⇤ Trim Start</button>
+            <button className="video-toolbar-button" onClick={handleTrimEndToPlayhead} title="Trim off the end of the video clip after the playhead">⇥ Trim End</button>
+            <button className="video-toolbar-button" onClick={handleCloseVideoGaps} title="Snap video clips to 0.0s and close any deleted gaps">⏪ Close Gaps</button>
+            <button className="video-toolbar-button video-toolbar-button-danger" onClick={handleRemoveVideo} title="Remove the imported video">Remove Video</button>
           </>
         )}
         {selectedAudioClipId && <button className="video-toolbar-button video-toolbar-button-danger" onClick={handleDeleteAudioClip} title="Delete selected audio clip">Delete Audio</button>}
@@ -1515,6 +1952,13 @@ export function VideoEditor(): React.JSX.Element {
           <button onClick={() => setZoom((value) => Math.min(10, value * 1.25))}>+</button>
         </div>
       </div>
+
+      {syncStatusBanner && (
+        <div className="video-toolbar video-toolbar-help" role="status" aria-live="polite">
+          <span className="video-help-label">Video Sync</span>
+          <span className="video-help-text">{syncStatusBanner}</span>
+        </div>
+      )}
 
       <div className="video-toolbar video-toolbar-help" role="status" aria-live="polite">
         <span className="video-help-label">Venue Help</span>
@@ -1654,16 +2098,20 @@ export function VideoEditor(): React.JSX.Element {
             selectedClipId={selectedAudioClipId}
             onSelectClip={handleSelectAudioClip}
             onMoveClip={handleMoveAudioClip}
+            onDragSession={handleDragSession}
           />
           <VideoTrack
             videoPath={videoSync.videoPath}
+            videoBuffer={videoAudioBuffer}
+            totalVideoDurationMs={probedVideoDurationMs}
             clips={videoSync.clips}
             scrollX={scrollX}
             zoom={zoom}
             width={dimensions.width}
             selectedClipId={selectedClipId}
             onSelectClip={handleSelectVideoClip}
-            onMoveClip={handleMoveClip}
+            onUpdateClip={handleUpdateVideoClip}
+            onDragSession={handleDragSession}
           />
           <VenueTrack
             laneKey="lighting"
@@ -1777,6 +2225,7 @@ export function VideoEditor(): React.JSX.Element {
           onSubmit={handleImportUrl}
           onCancel={() => setShowUrlModal(false)}
           isDownloading={isDownloading}
+          isSyncing={isAutoSyncing}
           downloadProgress={downloadProgress}
         />
       )}

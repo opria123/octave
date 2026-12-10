@@ -1,6 +1,7 @@
 // Keyboard shortcuts hook - handles global keyboard commands
 import { useEffect, useCallback } from 'react'
 import { useProjectStore, useSettingsStore, useUIStore, getSongStore } from '../stores'
+import { hasSharedVocalClipboard } from '../stores/songStore'
 import * as playbackController from '../services/playbackController'
 import { matchesHotkey } from '../utils/hotkeys'
 
@@ -27,9 +28,10 @@ export function useKeyboardShortcuts(): void {
         return
       }
 
-      // Undo (Ctrl+Z) - scoped to focused panel's song
+      // Undo (Ctrl+Z) - scoped to focused panel's song (disabled during live recording)
       if (matchesHotkey(e, hotkeys.undo) && !isInputElement(target)) {
         e.preventDefault()
+        if (useUIStore.getState().recordingState === 'recording') return
         if (songStore) {
           const temporal = songStore.temporal
           temporal.getState().undo()
@@ -61,12 +63,20 @@ export function useKeyboardShortcuts(): void {
         return
       }
 
+      // Paste in Place (Cmd+Shift+V / Ctrl+Shift+V) — pastes copied notes at their original ticks on the active difficulty
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v' && !isInputElement(target)) {
+        e.preventDefault()
+        if (songStore) {
+          songStore.getState().pasteNotesInPlace()
+        }
+        return
+      }
+
       // Paste (Ctrl+V)
       if (matchesHotkey(e, hotkeys.paste) && !isInputElement(target)) {
         e.preventDefault()
         if (songStore) {
-          const state = songStore.getState()
-          if (state.vocalClipboard.length > 0) {
+          if (hasSharedVocalClipboard()) {
             songStore.getState().pasteVocalNotes()
           } else {
             songStore.getState().pasteNotes()

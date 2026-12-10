@@ -40,6 +40,7 @@ export type GenerateFromExpertSummary = Omit<GenerateFromExpertResult, 'notes'>
 interface SongStoreState extends SongEditorState {
   // Clipboard (not in undo history)
   clipboard: Omit<Note, 'id'>[]
+  clipboardOriginTick: number | null
   vocalClipboard: Omit<VocalNote, 'id'>[]
 
   // Note actions
@@ -61,6 +62,7 @@ interface SongStoreState extends SongEditorState {
   // Clipboard actions
   copySelectedNotes: () => void
   pasteNotes: () => void
+  pasteNotesInPlace: () => void
   copySelectedVocalNotes: () => void
   pasteVocalNotes: () => void
 
@@ -79,6 +81,7 @@ interface SongStoreState extends SongEditorState {
   updateMetadata: (updates: Partial<SongMetadata>) => void
   updateVideoSync: (updates: Partial<VideoSync>) => void
   updateAudioSync: (updates: Partial<AudioSync>) => void
+  moveAudioClipWithChartSync: (clipId: string, newStartMs: number, lockChartNotes?: boolean) => void
   updateVenueTrack: (updates: Partial<VenueTrackData>) => void
 
   // Tempo/time signature actions
@@ -206,6 +209,93 @@ const createDefaultEditorState = (song: SongData): SongEditorState => ({
   snapDivision: 4
 })
 
+// Shared clipboard across all open song stores so users can copy/paste between open songs
+let sharedNoteClipboard: Omit<Note, 'id'>[] = []
+let sharedNoteClipboardOriginTick: number | null = null
+let sharedVocalClipboard: Omit<VocalNote, 'id'>[] = []
+
+export function hasSharedVocalClipboard(): boolean {
+  return sharedVocalClipboard.length > 0
+}
+
+/**
+ * Pure helper: shifts audio clips and every charted element (notes, vocals,
+ * phrases, sections, markers, venue events, and tempo/TS changes after tick 0)
+ * in exact lockstep so moving the music on the timeline never desyncs mapped notes.
+ */
+export function applyLockedAudioChartShift(
+  song: SongData,
+  clipId: string,
+  requestedNewStartMs: number
+): SongData | null {
+  const clips = song.audioSync.clips
+  const target = clips.find((c) => c.id === clipId)
+  if (!target) return null
+
+  const bpm0 = song.tempoEvents[0]?.bpm && song.tempoEvents[0].bpm > 0 ? song.tempoEvents[0].bpm : 120
+  const ticksPerSec = (bpm0 * 480) / 60
+  const requestedDeltaMs = Math.round(requestedNewStartMs) - target.startMs
+  if (requestedDeltaMs === 0) return null
+
+  let deltaTicks = Math.round((requestedDeltaMs / 1000) * ticksPerSec)
+  if (deltaTicks === 0) return null
+
+  // Prevent dragging left past t = 0 on audio or crushing earliest notes/tempos below tick 0
+  if (deltaTicks < 0) {
+    const minAudioStartMs = Math.min(...clips.map((c) => c.startMs))
+    const minTicksFromAudio = -Math.floor((minAudioStartMs / 1000) * ticksPerSec)
+    let minChartTick = Infinity
+    for (const n of song.notes) if (n.tick < minChartTick) minChartTick = n.tick
+    for (const vn of song.vocalNotes) if (vn.tick < minChartTick) minChartTick = vn.tick
+    for (let i = 1; i < song.tempoEvents.length; i++) {
+      if (song.tempoEvents[i].tick < minChartTick) minChartTick = song.tempoEvents[i].tick
+    }
+    const minTicksFromChart = minChartTick < Infinity ? -minChartTick : -Infinity
+    deltaTicks = Math.max(deltaTicks, minTicksFromAudio, minTicksFromChart)
+    if (deltaTicks === 0) return null
+  }
+
+  // Exact ms matching deltaTicks at bpm0 so audio & notes have 0.000ms cumulative drift
+  const exactDeltaMs = Math.round((deltaTicks / ticksPerSec) * 1000)
+  const shiftTick = (t: number): number => Math.max(0, t + deltaTicks)
+
+  const shiftedTempos: TempoEvent[] =
+    song.tempoEvents.length === 0
+      ? [{ tick: 0, bpm: bpm0 }]
+      : song.tempoEvents.map((te, idx) =>
+          idx === 0 && te.tick === 0 ? te : { ...te, tick: shiftTick(te.tick) }
+        )
+
+  const shiftedTimeSigs: TimeSignature[] = song.timeSignatures.map((ts, idx) =>
+    idx === 0 && ts.tick === 0 ? ts : { ...ts, tick: shiftTick(ts.tick) }
+  )
+
+  return {
+    ...song,
+    audioSync: {
+      ...song.audioSync,
+      clips: clips.map((c) => ({ ...c, startMs: Math.max(0, c.startMs + exactDeltaMs) }))
+    },
+    tempoEvents: shiftedTempos,
+    timeSignatures: shiftedTimeSigs,
+    notes: song.notes.map((n) => ({ ...n, tick: shiftTick(n.tick) })),
+    vocalNotes: song.vocalNotes.map((vn) => ({ ...vn, tick: shiftTick(vn.tick) })),
+    vocalPhrases: song.vocalPhrases.map((vp) => ({ ...vp, tick: shiftTick(vp.tick) })),
+    starPowerPhrases: song.starPowerPhrases.map((sp) => ({ ...sp, tick: shiftTick(sp.tick) })),
+    soloSections: song.soloSections.map((s) => ({ ...s, tick: shiftTick(s.tick) })),
+    songSections: song.songSections.map((sec) => ({ ...sec, tick: shiftTick(sec.tick) })),
+    laneMarkers: song.laneMarkers.map((lm) => ({ ...lm, tick: shiftTick(lm.tick) })),
+    venueTrack: {
+      ...song.venueTrack,
+      lighting: song.venueTrack.lighting.map((e) => ({ ...e, tick: shiftTick(e.tick) })),
+      postProcessing: song.venueTrack.postProcessing.map((e) => ({ ...e, tick: shiftTick(e.tick) })),
+      stage: song.venueTrack.stage.map((e) => ({ ...e, tick: shiftTick(e.tick) })),
+      cameraCuts: song.venueTrack.cameraCuts.map((e) => ({ ...e, tick: shiftTick(e.tick) })),
+      performer: song.venueTrack.performer.map((e) => ({ ...e, tick: shiftTick(e.tick) }))
+    }
+  }
+}
+
 // Store creator function
 const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
   const defaultSong = createDefaultSong('default', '')
@@ -214,6 +304,7 @@ const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
   return {
     ...defaultState,
     clipboard: [],
+    clipboardOriginTick: null,
     vocalClipboard: [],
 
     // Note actions
@@ -392,7 +483,7 @@ const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
         return { selectedNoteIds: noteIds }
       }),
 
-    // Clipboard actions
+    // Clipboard actions (shared across all open songs)
     copySelectedNotes: () =>
       set((state) => {
         const selectedSet = new Set(state.selectedNoteIds)
@@ -404,20 +495,57 @@ const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
           ...rest,
           tick: rest.tick - minTick
         }))
-        return { clipboard }
+        sharedNoteClipboard = clipboard
+        sharedNoteClipboardOriginTick = minTick
+        sharedVocalClipboard = []
+        return { clipboard, clipboardOriginTick: minTick, vocalClipboard: [] }
       }),
 
     pasteNotes: () =>
       set((state) => {
-        if (state.clipboard.length === 0) return {}
+        const source = sharedNoteClipboard.length > 0 ? sharedNoteClipboard : state.clipboard
+        if (source.length === 0) return {}
         // Snap currentTick to the active snap grid
         const snapTicks = 480 / state.snapDivision
         const snappedTick = Math.round(state.currentTick / snapTicks) * snapTicks
-        const newNotes: Note[] = state.clipboard.map((noteData) => ({
+        const newNotes: Note[] = source.map((noteData) => ({
           ...noteData,
+          difficulty: state.activeDifficulty,
           tick: noteData.tick + snappedTick,
           id: uuidv4()
         }))
+        return {
+          song: {
+            ...state.song,
+            notes: [...state.song.notes, ...newNotes]
+          },
+          selectedNoteIds: newNotes.map((n) => n.id),
+          isDirty: true
+        }
+      }),
+
+    pasteNotesInPlace: () =>
+      set((state) => {
+        const source = sharedNoteClipboard.length > 0 ? sharedNoteClipboard : state.clipboard
+        if (source.length === 0) return {}
+        const originTick = sharedNoteClipboardOriginTick ?? state.clipboardOriginTick ?? 0
+        const existingKeys = new Set(
+          state.song.notes.map((n) => `${n.instrument}|${n.difficulty}|${n.lane}|${n.tick}`)
+        )
+        const newNotes: Note[] = []
+        for (const noteData of source) {
+          const tick = noteData.tick + originTick
+          const key = `${noteData.instrument}|${state.activeDifficulty}|${noteData.lane}|${tick}`
+          if (existingKeys.has(key)) continue
+          existingKeys.add(key)
+          newNotes.push({
+            ...noteData,
+            difficulty: state.activeDifficulty,
+            tick,
+            id: uuidv4()
+          })
+        }
+        if (newNotes.length === 0) return {}
         return {
           song: {
             ...state.song,
@@ -438,15 +566,19 @@ const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
           ...rest,
           tick: rest.tick - minTick
         }))
-        return { vocalClipboard }
+        sharedVocalClipboard = vocalClipboard
+        sharedNoteClipboard = []
+        sharedNoteClipboardOriginTick = null
+        return { vocalClipboard, clipboard: [], clipboardOriginTick: null }
       }),
 
     pasteVocalNotes: () =>
       set((state) => {
-        if (state.vocalClipboard.length === 0) return {}
+        const source = sharedVocalClipboard.length > 0 ? sharedVocalClipboard : state.vocalClipboard
+        if (source.length === 0) return {}
         const snapTicks = 480 / state.snapDivision
         const snappedTick = Math.round(state.currentTick / snapTicks) * snapTicks
-        const newNotes: VocalNote[] = state.vocalClipboard.map((noteData) => ({
+        const newNotes: VocalNote[] = source.map((noteData) => ({
           ...noteData,
           tick: noteData.tick + snappedTick,
           id: uuidv4()
@@ -532,6 +664,27 @@ const createSongStoreSlice: StateCreator<SongStoreState> = (set, get) => {
         },
         isDirty: true
       })),
+
+    moveAudioClipWithChartSync: (clipId, newStartMs, lockChartNotes = true) =>
+      set((state) => {
+        if (!lockChartNotes) {
+          return {
+            song: {
+              ...state.song,
+              audioSync: {
+                ...state.song.audioSync,
+                clips: state.song.audioSync.clips.map((clip) =>
+                  clip.id === clipId ? { ...clip, startMs: Math.max(0, Math.round(newStartMs)) } : clip
+                )
+              }
+            },
+            isDirty: true
+          }
+        }
+        const shifted = applyLockedAudioChartShift(state.song, clipId, newStartMs)
+        if (!shifted) return {}
+        return { song: shifted, isDirty: true }
+      }),
 
     updateVenueTrack: (updates) =>
       set((state) => ({

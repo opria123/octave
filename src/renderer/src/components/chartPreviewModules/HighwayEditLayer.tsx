@@ -317,6 +317,29 @@ export function HighwayEditLayer({
       const { tick, lane, isKick } = worldToTickAndLane(e.point)
       const native = e.nativeEvent
 
+      // Right-click in select or place (pencil) mode deletes the note under the cursor
+      if (native?.button === 2 && (editTool === 'select' || editTool === 'place')) {
+        native.preventDefault()
+        const eraseLane = getLaneString(lane, isKick)
+        const isGuitarLikeErase = instrument === 'guitar' || instrument === 'bass' || instrument === 'keys'
+        const existingNotes = store.getState().song.notes
+        const matchesTick = existingNotes.filter(
+          (n) =>
+            n.instrument === instrument &&
+            n.difficulty === difficulty &&
+            Math.abs(n.tick - tick) <= ticksPerSnap / 2
+        )
+        const target = matchesTick.find((n) => String(n.lane) === String(eraseLane))
+          || (instrumentType === 'drums' && !isKick
+            ? matchesTick.find((n) => String(n.lane) === 'kick')
+            : undefined)
+          || (isGuitarLikeErase ? matchesTick.find((n) => String(n.lane) === 'open') : undefined)
+        if (target) {
+          store.getState().deleteNote(target.id)
+        }
+        return
+      }
+
       if (editTool === 'select') {
         // Check if clicking near existing note first
         const selectLane = getLaneString(lane, isKick)
@@ -509,6 +532,10 @@ export function HighwayEditLayer({
         onPointerLeave={handlePointerLeave}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onContextMenu={(e) => {
+          e.stopPropagation()
+          e.nativeEvent.preventDefault()
+        }}
       >
         <planeGeometry args={[TRACK_WIDTH + 0.3, HIGHWAY_LENGTH]} />
         <meshBasicMaterial visible={false} />

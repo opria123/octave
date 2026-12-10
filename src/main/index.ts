@@ -15,6 +15,7 @@ import { fitBoundsToDisplays, loadWindowState, saveWindowState } from './windowS
 import { packSng } from './sngPacker'
 import { packRb3con } from './conPacker'
 import { exportChartFolder } from './chartExporter'
+import { autoSyncVideoToSong, bakeSyncedMutedVideo } from './videoAutoSync'
 import { importSng } from './import/sngImporter'
 import { importCon } from './import/conImporter'
 import {
@@ -1792,6 +1793,31 @@ ipcMain.handle('video:download-url', async (event, songPath: string, url: string
   }
   return result
 })
+
+// Auto-sync a video file's audio envelope to the song's audio stems
+ipcMain.handle('video:auto-sync', async (_event, songPath: string, videoPath: string) => {
+  if (!isPathAllowed(songPath) || !isPathAllowed(videoPath)) {
+    return { success: false, error: 'Invalid path' }
+  }
+  return autoSyncVideoToSong(songPath, videoPath)
+})
+
+// Strip video audio (-an) and bake single/multi-clip cuts & sync trims directly into video.mp4
+ipcMain.handle(
+  'video:bake-muted',
+  async (
+    _event,
+    songPath: string,
+    videoPath: string,
+    videoLeadMs: number,
+    clips?: Array<{ startMs: number; sourceStartMs: number; durationMs: number }>
+  ) => {
+    if (!isPathAllowed(songPath) || !isPathAllowed(videoPath)) {
+      return { success: false, error: 'Invalid path' }
+    }
+    return bakeSyncedMutedVideo(videoPath, Number(videoLeadMs) || 0, clips)
+  }
+)
 
 // Get audio waveform data - returns peak amplitude samples for visualization
 ipcMain.handle('audio:waveform', async (_event, songPath: string) => {
