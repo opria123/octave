@@ -58,8 +58,9 @@ All unit tests (**25 test suites / 161 tests**) and `npm run typecheck` + `elect
 - **Cross-Song & Cross-Difficulty Copy / Paste + Paste in Place (`Cmd+Shift+V` / `Ctrl+Shift+V`):**
   - Note and vocal clipboards are now shared across all open songs in the app.
   - `pasteNotes` and `pasteNotesInPlace` (`Cmd+Shift+V` / `Ctrl+Shift+V`) target the currently active difficulty (`activeDifficulty`) with automatic duplicate-note skipping, making it effortless to copy notes from one difficulty (or song) and paste them in place on another.
-- **Right-Click Note Deletion:**
+- **Right-Click Note Deletion & Direct Note Dragging:**
   - Right-clicking a note while in **Select** or **Pencil (`place`)** mode deletes the note directly in both the **3D Highway** and **2D MIDI Editor** without switching tools.
+  - Clicking and dragging any note in **Select** or **Pencil (`place`)** mode in the **2D MIDI Editor** immediately moves it (and any other selected notes) without requiring a prior selection click.
 
 ---
 
