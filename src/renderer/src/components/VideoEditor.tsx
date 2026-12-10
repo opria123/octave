@@ -168,11 +168,37 @@ function getVenueLaneLabel(lane: VenueLaneKey): string {
 }
 
 function TimelineRuler({
-  duration, scrollX, zoom, width
+  duration, scrollX, zoom, width, onSeek
 }: {
   duration: number; scrollX: number; zoom: number; width: number
+  onSeek: (seconds: number) => void
 }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [isScrubbing, setIsScrubbing] = useState(false)
+
+  const seekFromClientX = useCallback(
+    (clientX: number) => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const rect = canvas.getBoundingClientRect()
+      const pps = VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom
+      const sec = Math.max(0, (clientX - rect.left + scrollX) / pps)
+      onSeek(sec)
+    },
+    [scrollX, zoom, onSeek]
+  )
+
+  useEffect(() => {
+    if (!isScrubbing) return
+    const handleMove = (e: MouseEvent): void => seekFromClientX(e.clientX)
+    const handleUp = (): void => setIsScrubbing(false)
+    window.addEventListener('mousemove', handleMove)
+    window.addEventListener('mouseup', handleUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMove)
+      window.removeEventListener('mouseup', handleUp)
+    }
+  }, [isScrubbing, seekFromClientX])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -211,7 +237,20 @@ function TimelineRuler({
     }
   }, [duration, scrollX, zoom, width])
 
-  return <canvas ref={canvasRef} className="video-timeline-ruler" />
+  return (
+    <canvas
+      ref={canvasRef}
+      className="video-timeline-ruler"
+      style={{ cursor: 'pointer' }}
+      title="Click or drag on the time bar to move the playhead"
+      onMouseDown={(e) => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+        setIsScrubbing(true)
+        seekFromClientX(e.clientX)
+      }}
+    />
+  )
 }
 
 // Audio clip layout: taller rows so the waveform has room to breathe.
@@ -604,6 +643,7 @@ function VenueTrack({
   }, [tempoEvents, pps, scrollX])
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>, event: VenueEvent) => {
+    if (e.button === 2) return
     e.preventDefault()
     e.stopPropagation()
     dragMovedRef.current = false
@@ -768,11 +808,16 @@ function VenueTrack({
               style={{ left, width: itemWidth }}
               onMouseDown={(e) => handleMouseDown(e, event)}
               onClick={(e) => { e.stopPropagation(); onSelectEvent(event.id) }}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onDeleteEvent(event.id)
+              }}
               onDragStart={(e) => e.preventDefault()}
-              title={`${label}: ${getEventLabel(event)} @ tick ${event.tick}`}
+              title={`${label}: ${getEventLabel(event)} @ tick ${event.tick} (right-click to delete)`}
             >
               <span className="venue-event-name">{getEventLabel(event)}</span>
-              {onResizeEvent && selectedEventId === event.id && (
+              {onResizeEvent && (
                 <div
                   className="venue-event-resize-handle"
                   title="Drag to change duration (hold Shift for fine adjustment)"
@@ -967,6 +1012,8 @@ export function VideoEditor(): React.JSX.Element {
   const videoAudioMuted = useUIStore((state) => state.videoAudioMuted)
   const toggleVideoAudioMuted = useUIStore((state) => state.toggleVideoAudioMuted)
   const setVideoAudioMuted = useUIStore((state) => state.setVideoAudioMuted)
+  const hideChartPreview = useUIStore((state) => state.hideChartPreview)
+  const toggleHideChartPreview = useUIStore((state) => state.toggleHideChartPreview)
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [selectedAudioClipId, setSelectedAudioClipId] = useState<string | null>(null)
 
@@ -1556,7 +1603,7 @@ export function VideoEditor(): React.JSX.Element {
     ))))
   }, [updateVenueLane])
 
-  const handleResizeVenueEvent = useCallback((lane: 'stage' | 'performer', eventId: string, newDuration: number) => {
+  const handleResizeVenueEvent = useCallback((lane: 'postProcessing' | 'stage' | 'performer', eventId: string, newDuration: number) => {
     updateVenueLane(lane, (events) => sortByTick(events.map((event) => (
       event.id === eventId ? { ...event, duration: Math.max(VENUE_MIN_DURATION_TICKS, newDuration) } : event
     ))))
@@ -1569,7 +1616,7 @@ export function VideoEditor(): React.JSX.Element {
   }, [currentTick, updateVenueLane])
 
   const addPostProcessingEvent = useCallback(() => {
-    const event: VenuePostProcessingEvent = { id: createVenueId('post'), tick: currentTick, type: 'bloom.pp' }
+    const event: VenuePostProcessingEvent = { id: createVenueId('post'), tick: currentTick, type: 'bloom.pp', duration: 960 }
     updateVenueLane('postProcessing', (events) => sortByTick([...events, event]))
     setSelectedVenueEvent({ lane: 'postProcessing', id: event.id })
   }, [currentTick, updateVenueLane])
@@ -1939,6 +1986,14 @@ export function VideoEditor(): React.JSX.Element {
             Delete {getVenueLaneLabel(selectedVenueEvent.lane)}
           </button>
         )}
+        <button
+          className="video-toolbar-button"
+          onClick={toggleHideChartPreview}
+          title="Temporarily hide the 3D highway preview in-app for easier video syncing (never affects exported charts)"
+          style={hideChartPreview ? { borderColor: 'rgba(250, 204, 21, 0.7)', color: '#fde047' } : undefined}
+        >
+          {hideChartPreview ? 'Show Chart' : 'Hide Chart'}
+        </button>
         <div className="video-toolbar-spacer" />
         {videoSync.videoPath && (
           <button className="video-toolbar-button" onClick={handleExport} disabled={exportProgress !== null} title="Export video with chart audio">
@@ -2085,7 +2140,7 @@ export function VideoEditor(): React.JSX.Element {
       <div className="video-timeline-area" ref={timelineAreaRef} onWheel={handleScroll}>
         <div className="video-ruler-row">
           <div className="video-track-label-spacer" />
-          <TimelineRuler duration={songDuration} scrollX={scrollX} zoom={zoom} width={dimensions.width} />
+          <TimelineRuler duration={songDuration} scrollX={scrollX} zoom={zoom} width={dimensions.width} onSeek={handleSeek} />
         </div>
 
         <div className="video-tracks" onClick={handleTimelineClick}>
@@ -2149,7 +2204,9 @@ export function VideoEditor(): React.JSX.Element {
             onSharedSelectionBoxChange={setVenueSelectionBox}
             onMoveEvent={(id, tick) => handleMoveVenueEvent('postProcessing', id, tick)}
             onDeleteEvent={(id) => handleDeleteVenueEventById('postProcessing', id)}
+            onResizeEvent={(id, duration) => handleResizeVenueEvent('postProcessing', id, duration)}
             getEventLabel={(event) => formatVenueLabel((event as VenuePostProcessingEvent).type)}
+            getEventDuration={(event) => (event as VenuePostProcessingEvent).duration ?? 960}
           />
           <VenueTrack
             laneKey="stage"
@@ -2218,6 +2275,32 @@ export function VideoEditor(): React.JSX.Element {
 
           <Playhead currentTime={currentTime} scrollX={scrollX} zoom={zoom} height={VIDEO_EDITOR_CONFIG.playheadHeight} onSeek={handleSeek} />
         </div>
+      </div>
+
+      {/* Horizontal timeline scrollbar */}
+      <div
+        className="video-horizontal-scrollbar"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '4px 10px 4px 88px',
+          background: '#141422',
+          borderTop: '1px solid rgba(255, 255, 255, 0.08)'
+        }}
+      >
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0, Math.ceil(songDuration * VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom - dimensions.width + 200))}
+          value={Math.min(
+            scrollX,
+            Math.max(0, Math.ceil(songDuration * VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom - dimensions.width + 200))
+          )}
+          onChange={(e) => setScrollX(Number(e.target.value))}
+          style={{ width: '100%', cursor: 'pointer', accentColor: '#6366f1' }}
+          aria-label="Scroll video timeline horizontally"
+        />
       </div>
 
       {showUrlModal && (

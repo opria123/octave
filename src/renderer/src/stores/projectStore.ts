@@ -181,6 +181,7 @@ interface UIStore extends UIState {
   toggleRecordingMode: () => void
   setVideoAudioMuted: (muted: boolean) => void
   toggleVideoAudioMuted: () => void
+  toggleHideChartPreview: () => void
 }
 
 const defaultModifiers: NoteModifiers = {
@@ -226,6 +227,7 @@ export const useUIStore = create<UIStore>()(
   recordingOverwrite: false,
   recordingMode: 'strum',
   videoAudioMuted: true,
+  hideChartPreview: false,
   isExportModalOpen: false,
   vocalPitchPlayback: false,
   showHighwayWaveform: false,
@@ -275,6 +277,7 @@ export const useUIStore = create<UIStore>()(
     set((state) => ({ recordingMode: state.recordingMode === 'strum' ? 'direct' : 'strum' })),
   setVideoAudioMuted: (videoAudioMuted) => set({ videoAudioMuted }),
   toggleVideoAudioMuted: () => set((state) => ({ videoAudioMuted: !state.videoAudioMuted })),
+  toggleHideChartPreview: () => set((state) => ({ hideChartPreview: !state.hideChartPreview })),
   setExportModalOpen: (open) => set({ isExportModalOpen: open }),
   toggleVocalPitchPlayback: () => set((state) => ({ vocalPitchPlayback: !state.vocalPitchPlayback })),
   toggleHighwayWaveform: () => set((state) => ({ showHighwayWaveform: !state.showHighwayWaveform })),

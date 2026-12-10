@@ -139,6 +139,7 @@ export interface VenuePostProcessingEvent {
   id: string
   tick: number
   type: string
+  duration?: number
 }
 
 export interface VenueStageEvent {
@@ -443,6 +444,8 @@ export interface UIState {
   recordingMode: 'strum' | 'direct'
   /** Whether background video audio is muted during preview (default true; unmute briefly to verify sync) */
   videoAudioMuted: boolean
+  /** Temporarily hide the 3D highway preview in-app for easier video syncing (never affects exported charts) */
+  hideChartPreview: boolean
 }
 
 export interface SelectedVenueEventRef {

@@ -73,7 +73,8 @@ const DEFAULT_VENUE_VISUAL: VenueVisualState = {
   cameraHeightOffset: 0,
   cameraDistanceOffset: 0,
   cameraFovOffset: 0,
-  cssFilter: 'none'
+  cssFilter: 'none',
+  fadeOverlayOpacity: 0
 }
 
 function VenueCameraController({
@@ -352,6 +353,7 @@ export function ChartPreview(): React.JSX.Element {
   const [venueVisual, setVenueVisual] = useState<VenueVisualState>(DEFAULT_VENUE_VISUAL)
   const isPreviewFullscreen = useUIStore((s) => s.isPreviewFullscreen)
   const togglePreviewFullscreen = useUIStore((s) => s.togglePreviewFullscreen)
+  const hideChartPreview = useUIStore((s) => s.hideChartPreview)
 
   // Scroll-to-scrub on 3D preview: wheel scrolls the playhead
   const handlePreviewWheel = useCallback(
@@ -455,8 +457,20 @@ export function ChartPreview(): React.JSX.Element {
         {activeSongId ? (
           <PreviewErrorBoundary>
             <BackgroundVideo songId={activeSongId} cssFilter={venueVisual.cssFilter} />
-            <VocalTrackOverlay songId={activeSongId} />
-            <HighwayWrapper songId={activeSongId} editTool={editTool} />
+            {!hideChartPreview && <VocalTrackOverlay songId={activeSongId} />}
+            {!hideChartPreview && <HighwayWrapper songId={activeSongId} editTool={editTool} />}
+            {venueVisual.fadeOverlayOpacity > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background: '#000000',
+                  pointerEvents: 'none',
+                  zIndex: 15,
+                  opacity: venueVisual.fadeOverlayOpacity
+                }}
+              />
+            )}
           </PreviewErrorBoundary>
         ) : (
           <div className="empty-state">

@@ -44,7 +44,13 @@ All unit tests (**25 test suites / 161 tests**) and `npm run typecheck` + `elect
   - Renders the **video's own decoded audio waveform** inside each video clip directly beneath the song's audio waveform for peak-to-peak visual alignment.
   - **Draggable Left & Right Trim Handles** on every video clip.
   - **Slip-drag past `0.0s`:** dragging a video clip left past `0.0s` smoothly trims into `sourceStartMs` instead of hitting a wall at `0.0s`.
-  - Toolbar cut actions: **`✂ Split`**, **`⇤ Trim Start`**, **`⇥ Trim End`**, and **`⏪ Close Gaps`**.
+  - New toolbar cut actions alongside the existing `Split`: **`Trim Start`**, **`Trim End`**, and **`Close Gaps`**.
+- **Video Timeline & Preview Ergonomics (`VideoEditor.tsx`, `ChartPreview.tsx`, `venuePlayback.ts`):**
+  - **Clickable / Scrubbable Time Bar:** clicking or dragging on the Video timeline ruler moves the playhead immediately.
+  - **Horizontal Timeline Scrollbar:** added a dedicated horizontal scrollbar at the bottom of the Video editor.
+  - **`Hide Chart` / `Show Chart` Toggle:** temporarily hides the 3D highway overlay in-app for unobstructed visual video syncing without modifying or hiding anything in exported charts.
+  - **Right-Click Venue Event Deletion & Always-Visible Resize Handles:** right-clicking any lighting/post-FX/stage/camera/performer event on the timeline deletes it, and duration resize handles are always visible on resizable lanes.
+  - **Working `fade_in` / `fade_out` Post-Processing Effects:** implemented black fade-in/fade-out overlay interpolation in `resolveVenueVisualState` and `ChartPreview.tsx` with draggable duration on the `Post FX` lane.
 - **Mute & Bake MP4 (`video:bake-muted`):**
   - Strips the video's audio track (`-an`) and bakes single-clip intro/outro trims (via instant `-c:v copy` stream-copy) or multi-clip cuts & black gaps (via `ffmpeg` `trim` + `concat`) directly into `video.mp4` for Clone Hero / YARG.
 
