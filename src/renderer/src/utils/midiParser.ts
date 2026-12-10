@@ -361,7 +361,7 @@ export function parseMidiBase64(midiBase64: string): ParsedMidiData {
     for (const tempo of midi.header.tempos) {
       tempoEvents.push({
         tick: Math.round(tempo.ticks * tickScale),
-        bpm: Math.round(tempo.bpm * 100) / 100
+        bpm: Math.round(tempo.bpm * 1000) / 1000
       })
     }
   } else {
@@ -1312,68 +1312,96 @@ export function serializeChartFile(
   venueTrack: VenueTrackData = createEmptyVenueTrack()
 ): string {
   const tickScale = resolution / 480 // Convert from internal 480 PPQ to chart resolution
-  const scaleTick = (t: number): number => Math.round(t * tickScale)
+  const scaleTick = (t: number): number => Math.max(0, Math.round((Number.isFinite(t) ? t : 0) * tickScale))
+  const sanitizeQuoted = (s: unknown): string => String(s ?? '').replace(/[\r\n"]+/g, ' ').trim()
 
   const lines: string[] = []
 
   // [Song] section
   lines.push('[Song]')
   lines.push('{')
-  if (metadata.name) lines.push(`  Name = "${metadata.name}"`)
-  if (metadata.artist) lines.push(`  Artist = "${metadata.artist}"`)
-  if (metadata.charter) lines.push(`  Charter = "${metadata.charter}"`)
-  if (metadata.album) lines.push(`  Album = "${metadata.album}"`)
+  if (metadata.name) lines.push(`  Name = "${sanitizeQuoted(metadata.name)}"`)
+  if (metadata.artist) lines.push(`  Artist = "${sanitizeQuoted(metadata.artist)}"`)
+  if (metadata.charter) lines.push(`  Charter = "${sanitizeQuoted(metadata.charter)}"`)
+  if (metadata.album) lines.push(`  Album = "${sanitizeQuoted(metadata.album)}"`)
   lines.push(`  Offset = 0`)
   lines.push(`  Resolution = ${resolution}`)
   lines.push(`  Player2 = bass`)
   lines.push(`  Difficulty = 0`)
   lines.push(`  PreviewStart = 0`)
   lines.push(`  PreviewEnd = 0`)
-  if (metadata.genre) lines.push(`  Genre = "${metadata.genre}"`)
+  if (metadata.genre) lines.push(`  Genre = "${sanitizeQuoted(metadata.genre)}"`)
   lines.push(`  MediaType = "cd"`)
   lines.push('}')
 
-  // [SyncTrack] section
+  // [SyncTrack] section — sorted by tick, deduplicated per tick, and pruned of redundant same-BPM events
+  const tsByTick = new Map<number, string>()
+  const effectiveTS = timeSignatures.length > 0 ? timeSignatures : [{ tick: 0, numerator: 4, denominator: 4 }]
+  for (const ts of effectiveTS) {
+    const tick = scaleTick(ts.tick)
+    const num = Math.max(1, Math.round(Number.isFinite(ts.numerator) ? ts.numerator : 4))
+    const denom = ts.denominator > 0 && Number.isFinite(ts.denominator) ? ts.denominator : 4
+    const denomPower = Math.max(0, Math.round(Math.log2(denom)))
+    tsByTick.set(tick, denomPower === 2 ? `${tick} = TS ${num}` : `${tick} = TS ${num} ${denomPower}`)
+  }
+
+  const bpmByTick = new Map<number, number>()
+  const effectiveTempos = tempoEvents.length > 0 ? tempoEvents : [{ tick: 0, bpm: 120 }]
+  for (const te of effectiveTempos) {
+    const tick = scaleTick(te.tick)
+    const safeBpm = te.bpm > 0 && Number.isFinite(te.bpm) ? te.bpm : 120
+    bpmByTick.set(tick, Math.round(safeBpm * 1000))
+  }
+
+  const syncEntries: Array<{ tick: number; order: number; text: string }> = []
+  for (const [tick, text] of tsByTick.entries()) {
+    syncEntries.push({ tick, order: 0, text })
+  }
+  const sortedBpmTicks = Array.from(bpmByTick.keys()).sort((a, b) => a - b)
+  let prevMilliBpm: number | null = null
+  for (const tick of sortedBpmTicks) {
+    const milliBpm = bpmByTick.get(tick)!
+    if (prevMilliBpm !== null && milliBpm === prevMilliBpm && tick > 0) continue
+    prevMilliBpm = milliBpm
+    syncEntries.push({ tick, order: 1, text: `${tick} = B ${milliBpm}` })
+  }
+  syncEntries.sort((a, b) => a.tick - b.tick || a.order - b.order)
+
   lines.push('[SyncTrack]')
   lines.push('{')
-  for (const ts of timeSignatures) {
-    const tick = scaleTick(ts.tick)
-    // denominator = 2^power, so power = log2(denom)
-    const denomPower = Math.round(Math.log2(ts.denominator))
-    lines.push(`  ${tick} = TS ${ts.numerator} ${denomPower}`)
-  }
-  for (const te of tempoEvents) {
-    const tick = scaleTick(te.tick)
-    const milliBpm = Math.round(te.bpm * 1000)
-    lines.push(`  ${tick} = B ${milliBpm}`)
+  for (const entry of syncEntries) {
+    lines.push(`  ${entry.text}`)
   }
   lines.push('}')
 
-  // [Events] section — vocal phrases and lyrics
-  lines.push('[Events]')
-  lines.push('{')
-  // Vocal phrases
+  // [Events] section — vocal phrases, lyrics, song sections, venue events, sorted by tick
+  const eventEntries: Array<{ tick: number; text: string }> = []
   for (const phrase of vocalPhrases) {
     const startTick = scaleTick(phrase.tick)
     const endTick = scaleTick(phrase.tick + phrase.duration)
-    lines.push(`  ${startTick} = E "phrase_start"`)
-    lines.push(`  ${endTick} = E "phrase_end"`)
+    eventEntries.push({ tick: startTick, text: `${startTick} = E "phrase_start"` })
+    eventEntries.push({ tick: endTick, text: `${endTick} = E "phrase_end"` })
   }
-  // Vocal lyrics
   for (const vn of vocalNotes) {
     if (vn.lyric) {
       const tick = scaleTick(vn.tick)
-      lines.push(`  ${tick} = E "lyric ${vn.lyric}"`)
+      eventEntries.push({ tick, text: `${tick} = E "lyric ${sanitizeQuoted(vn.lyric)}"` })
     }
   }
-  // Song sections
   for (const sec of songSections) {
     const tick = scaleTick(sec.tick)
-    lines.push(`  ${tick} = E "section ${sec.name}"`)
+    eventEntries.push({ tick, text: `${tick} = E "section ${sanitizeQuoted(sec.name)}"` })
   }
   for (const event of buildVenueTextEvents(venueTrack)) {
     const tick = scaleTick(event.tick)
-    lines.push(`  ${tick} = E "${event.text}"`)
+    eventEntries.push({ tick, text: `${tick} = E "${sanitizeQuoted(event.text)}"` })
+  }
+  eventEntries.sort((a, b) => a.tick - b.tick)
+
+  lines.push('[Events]')
+  lines.push('{')
+  for (const entry of eventEntries) {
+    lines.push(`  ${entry.text}`)
   }
   lines.push('}')
 

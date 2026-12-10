@@ -17,47 +17,10 @@ function cancelVisualRaf(): void {
   }
 }
 
-// ── Tempo-aware tick↔seconds for visual-only fallback ────────────────
+// ── Tempo-aware tick↔seconds (delegates to O(log N) cached audioService) ──
 const TICKS_PER_BEAT = 480
-
-function tickToSeconds(tick: number, tempoEvents: TempoEvent[]): number {
-  let seconds = 0
-  let prevTick = 0
-  let bpm = tempoEvents[0]?.bpm ?? 120
-
-  for (let i = 0; i < tempoEvents.length; i++) {
-    const event = tempoEvents[i]
-    if (event.tick >= tick) break
-    const segmentTicks = event.tick - prevTick
-    seconds += segmentTicks / ((TICKS_PER_BEAT * bpm) / 60)
-    prevTick = event.tick
-    bpm = event.bpm
-  }
-
-  const remainingTicks = tick - prevTick
-  seconds += remainingTicks / ((TICKS_PER_BEAT * bpm) / 60)
-  return seconds
-}
-
-function secondsToTick(seconds: number, tempoEvents: TempoEvent[]): number {
-  let accSeconds = 0
-  let prevTick = 0
-  let bpm = tempoEvents[0]?.bpm ?? 120
-
-  for (let i = 0; i < tempoEvents.length; i++) {
-    const event = tempoEvents[i]
-    const segmentTicks = event.tick - prevTick
-    const segmentSeconds = segmentTicks / ((TICKS_PER_BEAT * bpm) / 60)
-    if (accSeconds + segmentSeconds >= seconds) break
-    accSeconds += segmentSeconds
-    prevTick = event.tick
-    bpm = event.bpm
-  }
-
-  const remainingSeconds = seconds - accSeconds
-  const remainingTicks = remainingSeconds * ((TICKS_PER_BEAT * bpm) / 60)
-  return Math.round(prevTick + remainingTicks)
-}
+const tickToSeconds = audioService.tickToSeconds
+const secondsToTick = audioService.secondsToTick
 
 // ── Vocal pitch playback (issue #10) ─────────────────────────────────
 // When the UI toggle is on, sound a sine tone for each vocal note of the

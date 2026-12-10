@@ -1,8 +1,11 @@
 import type { SongData } from '../types'
 import { serializeChartFile } from './midiParser'
 
-/** Resolution Clone Hero tooling expects in a .chart written by OCTAVE. */
-export const CHART_EXPORT_RESOLUTION = 192
+/**
+ * Lossless 480 PPQ resolution for exported .chart files (Clone Hero & YARG natively
+ * support 480 PPQ, avoiding the *0.4 rounding jitter of downscaling to 192 PPQ).
+ */
+export const CHART_EXPORT_RESOLUTION = 480
 
 /** Serializes the live editor state of a song into notes.chart text. */
 export function serializeSongToChartText(song: SongData): string {
