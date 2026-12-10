@@ -53,7 +53,24 @@ function triggerVocalPitchTones(
   }
 }
 
-function startVisualRaf(songId: string, startTick: number, tempoEvents: TempoEvent[], speed: number = 1.0): void {
+function getVideoEndSeconds(songId: string): number {
+  const clips = getSongStore(songId).getState().song.videoSync.clips
+  if (!clips || clips.length === 0) return 0
+  let maxEndMs = 0
+  for (const c of clips) {
+    const endMs = c.startMs + c.durationMs
+    if (endMs > maxEndMs) maxEndMs = endMs
+  }
+  return maxEndMs / 1000
+}
+
+function startVisualRaf(
+  songId: string,
+  startTick: number,
+  tempoEvents: TempoEvent[],
+  speed: number = 1.0,
+  stopAtSeconds: number = 0
+): void {
   cancelVisualRaf()
   const startSeconds = tickToSeconds(startTick, tempoEvents)
   const startTime = performance.now()
@@ -69,8 +86,15 @@ function startVisualRaf(songId: string, startTick: number, tempoEvents: TempoEve
     // Throttle to ~30fps to reduce downstream re-renders
     if (now - lastUpdateTime >= 33) {
       lastUpdateTime = now
-      const elapsed = (now - startTime) / 1000 * speed
+      const elapsed = ((now - startTime) / 1000) * speed
       const currentSeconds = startSeconds + elapsed
+      if (stopAtSeconds > 0 && currentSeconds >= stopAtSeconds) {
+        const endTick = secondsToTick(stopAtSeconds, tempoEvents)
+        store.getState().setCurrentTick(endTick)
+        store.getState().setIsPlaying(false)
+        visualRafId = null
+        return
+      }
       const newTick = secondsToTick(currentSeconds, tempoEvents)
       const prevTick = store.getState().currentTick
       store.getState().setCurrentTick(newTick)
@@ -123,20 +147,29 @@ export async function startPlayback(songId: string): Promise<void> {
         }
       },
       () => {
-        // Audio ended naturally
-        cancelVisualRaf()
-        getSongStore(songId).getState().setIsPlaying(false)
+        // Audio ended naturally — if video extends past the audio, keep playing until video ends
+        const currTick = getSongStore(songId).getState().currentTick
+        const currSec = tickToSeconds(currTick, tempoEvents)
+        const videoEndSec = getVideoEndSeconds(songId)
+        if (videoEndSec > currSec + 0.05 && getSongStore(songId).getState().isPlaying) {
+          startVisualRaf(songId, currTick, tempoEvents, speed, videoEndSec)
+        } else {
+          cancelVisualRaf()
+          getSongStore(songId).getState().setIsPlaying(false)
+        }
       },
       speed,
       audioSync
     )
     if (!started) {
-      // Audio failed — fall back to visual-only
-      startVisualRaf(songId, startTick, tempoEvents, speed)
+      // Audio failed or playhead is past audio end — continue visual-only until video ends
+      const videoEndSec = getVideoEndSeconds(songId)
+      startVisualRaf(songId, startTick, tempoEvents, speed, videoEndSec)
     }
   } else {
     // No audio loaded — visual-only playback
-    startVisualRaf(songId, startTick, tempoEvents, speed)
+    const videoEndSec = getVideoEndSeconds(songId)
+    startVisualRaf(songId, startTick, tempoEvents, speed, videoEndSec)
   }
 }
 

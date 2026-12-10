@@ -1047,7 +1047,14 @@ export function VideoEditor(): React.JSX.Element {
       setVenueTrack(state.song.venueTrack)
       setCurrentTick(state.currentTick)
       setTempoEvents(state.song.tempoEvents)
-      setSongDuration(state.song.metadata.song_length ? state.song.metadata.song_length / 1000 : getAudioDuration(activeSongId, state.song.audioSync) || 180)
+      const audioDur = state.song.metadata.song_length
+        ? state.song.metadata.song_length / 1000
+        : getAudioDuration(activeSongId, state.song.audioSync) || 0
+      const videoDur = state.song.videoSync.clips.reduce(
+        (max, c) => Math.max(max, (c.startMs + c.durationMs) / 1000),
+        0
+      )
+      setSongDuration(Math.max(audioDur, videoDur) || 180)
     }
     sync()
     return store.subscribe(sync)
@@ -1057,7 +1064,14 @@ export function VideoEditor(): React.JSX.Element {
     if (!activeSongId) return
     const updateDuration = (): void => {
       const state = getSongStore(activeSongId).getState()
-      setSongDuration(state.song.metadata.song_length ? state.song.metadata.song_length / 1000 : getAudioDuration(activeSongId, state.song.audioSync) || 180)
+      const audioDur = state.song.metadata.song_length
+        ? state.song.metadata.song_length / 1000
+        : getAudioDuration(activeSongId, state.song.audioSync) || 0
+      const videoDur = state.song.videoSync.clips.reduce(
+        (max, c) => Math.max(max, (c.startMs + c.durationMs) / 1000),
+        0
+      )
+      setSongDuration(Math.max(audioDur, videoDur) || 180)
     }
     updateDuration()
     return onAudioLoaded(activeSongId, updateDuration)
