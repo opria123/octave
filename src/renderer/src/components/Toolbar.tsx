@@ -3,12 +3,15 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useProjectStore, useSettingsStore, getSongStore, removeSongStore, useUIStore } from '../stores'
 import * as audioService from '../services/audioService'
 import * as playbackController from '../services/playbackController'
+import * as recordController from '../services/recordController'
+import { useLiveRecord } from '../hooks'
 import {
   serializeMidiBase64,
   serializeChartFile
 } from '../utils/midiParser'
 import { validateChartAsync } from '../utils/chartValidation'
 import { SettingsModal } from './SettingsModal'
+import { CalibrationModal } from './CalibrationModal'
 import { ExportModal } from './ExportModal'
 import { ValidationPreviewCard } from './ValidationPreviewCard'
 import './Toolbar.css'
@@ -245,7 +248,7 @@ export function Toolbar(): React.JSX.Element {
     setSongArtist(s.song.metadata.artist)
     setIsDirty(s.isDirty)
     setSnapDivision(s.snapDivision)
-    setCurrentBpm(s.song.tempoEvents[0]?.bpm ?? 120)
+    setCurrentBpm(recordController.getBpmAtTick(s.currentTick, s.song.tempoEvents))
 
     return songStore.subscribe((state, prev) => {
       if (state.isPlaying !== prev.isPlaying) setIsPlaying(state.isPlaying)
@@ -256,8 +259,13 @@ export function Toolbar(): React.JSX.Element {
         setSongArtist(state.song.metadata.artist)
       if (state.isDirty !== prev.isDirty) setIsDirty(state.isDirty)
       if (state.snapDivision !== prev.snapDivision) setSnapDivision(state.snapDivision)
-      if (state.song.tempoEvents !== prev.song.tempoEvents)
-        setCurrentBpm(state.song.tempoEvents[0]?.bpm ?? 120)
+      if (
+        state.song.tempoEvents !== prev.song.tempoEvents ||
+        state.currentTick !== prev.currentTick
+      ) {
+        const nextBpm = recordController.getBpmAtTick(state.currentTick, state.song.tempoEvents)
+        setCurrentBpm((prevBpm) => (prevBpm === nextBpm ? prevBpm : nextBpm))
+      }
       if (state.song.notes !== prev.song.notes || state.song.vocalNotes !== prev.song.vocalNotes) {
         const currentIssues = useUIStore.getState().validationIssues
         if (currentIssues !== null) {
@@ -737,7 +745,7 @@ export function Toolbar(): React.JSX.Element {
             state.song.soloSections,
             state.song.songSections,
             state.song.metadata as Record<string, unknown>,
-            192,
+            480,
             state.song.laneMarkers,
             state.song.venueTrack
           )
@@ -843,6 +851,33 @@ export function Toolbar(): React.JSX.Element {
     }
   }, [])
 
+  const recordingState = useUIStore((s) => s.recordingState)
+  const setRecordingState = useUIStore((s) => s.setRecordingState)
+  const recordingOverwrite = useUIStore((s) => s.recordingOverwrite)
+  const toggleRecordingOverwrite = useUIStore((s) => s.toggleRecordingOverwrite)
+  const recordingMode = useUIStore((s) => s.recordingMode)
+  const toggleRecordingMode = useUIStore((s) => s.toggleRecordingMode)
+
+  useLiveRecord({
+    songId: activeSongId,
+    isRecording: recordingState === 'recording',
+    isArmed: recordingState === 'armed',
+    overwrite: recordingOverwrite,
+    mode: recordingMode
+  })
+
+  const handleRecordToggle = useCallback((): void => {
+    if (!activeSongId) return
+    if (recordingState === 'idle') {
+      setRecordingState('armed')
+    } else if (recordingState === 'armed') {
+      recordController.cancelCountIn()
+      setRecordingState('idle')
+    } else {
+      void recordController.stopRecording(activeSongId)
+    }
+  }, [activeSongId, recordingState, setRecordingState])
+
   // Guard against overlapping play/pause calls
   const playPauseBusy = useRef(false)
 
@@ -860,7 +895,14 @@ export function Toolbar(): React.JSX.Element {
     playPauseBusy.current = true
 
     try {
-      await playbackController.togglePlayback(activeSongId)
+      const currentRecState = useUIStore.getState().recordingState
+      if (currentRecState === 'armed') {
+        await recordController.startCountInAndRecord(activeSongId)
+      } else if (currentRecState === 'recording') {
+        await recordController.stopRecording(activeSongId)
+      } else {
+        await playbackController.togglePlayback(activeSongId)
+      }
     } finally {
       playPauseBusy.current = false
     }
@@ -868,6 +910,10 @@ export function Toolbar(): React.JSX.Element {
 
   const handleStop = useCallback((): void => {
     if (!activeSongId) return
+    if (useUIStore.getState().recordingState !== 'idle') {
+      void recordController.stopRecording(activeSongId)
+      return
+    }
     playbackController.stopAndReset(activeSongId)
   }, [activeSongId])
 
@@ -957,12 +1003,22 @@ export function Toolbar(): React.JSX.Element {
       <div className="toolbar-separator" />
 
       {/* Playback controls */}
-      <div className="toolbar-group toolbar-playback">
+      <div
+        className={`toolbar-group toolbar-playback ${
+          recordingState !== 'idle' ? 'toolbar-playback--recording' : ''
+        }`}
+      >
         <button
           className="toolbar-button toolbar-button-play"
           onClick={handlePlayPause}
           disabled={!activeSongId}
-          title={isAudioLoaded ? 'Play/Pause (Space)' : 'Play/Pause (no audio)'}
+          title={
+            recordingState === 'armed'
+              ? 'Start Count-In & Record'
+              : isAudioLoaded
+                ? 'Play/Pause (Space)'
+                : 'Play/Pause (no audio)'
+          }
         >
           <span className="toolbar-icon">{isPlaying ? '⏸' : '▶'}</span>
         </button>
@@ -970,9 +1026,53 @@ export function Toolbar(): React.JSX.Element {
           className="toolbar-button"
           onClick={handleStop}
           disabled={!activeSongId}
-          title="Stop"
+          title={recordingState !== 'idle' ? 'Stop Recording' : 'Stop'}
         >
           <span className="toolbar-icon">⏹</span>
+        </button>
+        <button
+          className={`toolbar-button toolbar-button-record ${
+            recordingState !== 'idle' ? `toolbar-button-record--${recordingState}` : ''
+          }`}
+          onClick={handleRecordToggle}
+          disabled={!activeSongId}
+          title={
+            recordingState === 'idle'
+              ? 'Arm Live Recording'
+              : recordingState === 'armed'
+                ? 'Recording Armed — Press Play for 1-bar count-in (click to disarm)'
+                : 'Recording Active (click to stop)'
+          }
+        >
+          <span className="toolbar-icon">●</span>
+        </button>
+        <button
+          className={`toolbar-button toolbar-button-overwrite ${
+            recordingOverwrite ? 'toolbar-button-overwrite--active' : ''
+          }`}
+          onClick={toggleRecordingOverwrite}
+          disabled={!activeSongId}
+          title={
+            recordingOverwrite
+              ? 'Overwrite Mode: erases existing notes as playhead passes (click for Overdub)'
+              : 'Overdub Mode: merges new notes with existing notes (click for Overwrite)'
+          }
+        >
+          <span className="toolbar-label">{recordingOverwrite ? 'OVR' : 'DUB'}</span>
+        </button>
+        <button
+          className={`toolbar-button toolbar-button-overwrite ${
+            recordingMode === 'direct' ? 'toolbar-button-overwrite--active' : ''
+          }`}
+          onClick={toggleRecordingMode}
+          disabled={!activeSongId}
+          title={
+            recordingMode === 'strum'
+              ? 'Strum Mode: hold frets + strum (click to switch to Direct/No-Strum mode)'
+              : 'Direct Mode: press frets directly without strumming (click to switch to Strum mode)'
+          }
+        >
+          <span className="toolbar-label">{recordingMode === 'strum' ? 'STRUM' : 'DIRECT'}</span>
         </button>
       </div>
 
@@ -1010,6 +1110,19 @@ export function Toolbar(): React.JSX.Element {
           style={{ ['--slider-fill' as string]: `${((highwaySpeed - 0.25) / (3 - 0.25)) * 100}%` }}
         />
         <span className="toolbar-speed-value">{highwaySpeed}x</span>
+      </div>
+
+      <div className="toolbar-separator" />
+
+      <div className="toolbar-group toolbar-calibrate">
+        <button
+          className="toolbar-button"
+          onClick={() => useUIStore.getState().setIsCalibrationModalOpen(true)}
+          title="Audio/Video Calibration & Recording Controls"
+        >
+          <span className="toolbar-icon">🎛</span>
+          <span className="toolbar-label">Calibrate</span>
+        </button>
       </div>
 
       {/* Song info */}
@@ -2406,6 +2519,7 @@ export function Toolbar(): React.JSX.Element {
       )}
 
       <SettingsModal />
+      <CalibrationModal />
       {isExportModalOpen && <ExportModal onSaveBeforeExport={handleSave} />}
     </div>
   )

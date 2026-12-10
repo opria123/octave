@@ -5,6 +5,7 @@ import type {
   LayoutPanelName,
   PanelVisibility, ProjectState, AppSettings, UIState, NoteModifiers, ValidationIssue } from '../types'
 import { cloneDefaultHotkeys } from '../utils/hotkeys'
+import { DEFAULT_RECORDING_BINDINGS } from '../utils/recordingBindings'
 
 interface ProjectStore extends ProjectState {
   libraryLoadVersion: number
@@ -21,6 +22,7 @@ interface ProjectStore extends ProjectState {
 export const useProjectStore = create<ProjectStore>()((set) => ({
   // Initial state
   loadedFolderPath: null,
+
   songIds: [],
   activeSongId: null,
   libraryLoadVersion: 0,
@@ -116,7 +118,10 @@ const defaultSettings: AppSettings = {
   validationEnableStarPowerCheck: true,
   validationEnableDrumImpossibilityCheck: true,
   validationDrumTimeThresholdMs: 40,
-  validationDrumCrossoverThresholdMs: 80
+  validationDrumCrossoverThresholdMs: 80,
+  audioOffsetMs: 0, // Audio + Input Offset (combined output/input latency in ms)
+  videoOffsetMs: 0, // Video only offset (visual highway shift for sync in renderer)
+  recordingBindings: DEFAULT_RECORDING_BINDINGS
 }
 
 export const useSettingsStore = create<SettingsStore>()(
@@ -137,7 +142,13 @@ export const useSettingsStore = create<SettingsStore>()(
           ...persistedSettings,
           // Deep-merge hotkeys so actions added in newer versions keep their
           // defaults for users with an older persisted hotkey map.
-          hotkeys: { ...cloneDefaultHotkeys(), ...(persistedSettings?.hotkeys ?? {}) }
+          hotkeys: { ...cloneDefaultHotkeys(), ...(persistedSettings?.hotkeys ?? {}) },
+          // Deep-merge recordingBindings so new bindings added in newer versions
+          // keep their defaults for users with an older persisted map.
+          recordingBindings: { 
+            ...DEFAULT_RECORDING_BINDINGS, 
+            ...(persistedSettings?.recordingBindings ?? {}) 
+          }
         }
       }
     }
@@ -164,6 +175,13 @@ interface UIStore extends UIState {
   toggleVocalPitchPlayback: () => void
   toggleHighwayWaveform: () => void
   setValidationIssues: (issues: ValidationIssue[] | null) => void
+  setIsCalibrationModalOpen: (open: boolean) => void // Added for Milestone 2
+  setRecordingState: (state: 'idle' | 'armed' | 'recording') => void
+  toggleRecordingOverwrite: () => void
+  toggleRecordingMode: () => void
+  setVideoAudioMuted: (muted: boolean) => void
+  toggleVideoAudioMuted: () => void
+  toggleHideChartPreview: () => void
 }
 
 const defaultModifiers: NoteModifiers = {
@@ -204,6 +222,12 @@ export const useUIStore = create<UIStore>()(
   noteModifiers: { ...defaultModifiers },
   isPreviewFullscreen: false,
   isSettingsModalOpen: false,
+  isCalibrationModalOpen: false,
+  recordingState: 'idle',
+  recordingOverwrite: false,
+  recordingMode: 'strum',
+  videoAudioMuted: true,
+  hideChartPreview: false,
   isExportModalOpen: false,
   vocalPitchPlayback: false,
   showHighwayWaveform: false,
@@ -246,6 +270,14 @@ export const useUIStore = create<UIStore>()(
   clearModifiers: () => set({ noteModifiers: { ...defaultModifiers } }),
   togglePreviewFullscreen: () => set((state) => ({ isPreviewFullscreen: !state.isPreviewFullscreen })),
   setSettingsModalOpen: (open) => set({ isSettingsModalOpen: open }),
+  setIsCalibrationModalOpen: (open) => set({ isCalibrationModalOpen: open }),
+  setRecordingState: (recordingState) => set({ recordingState }),
+  toggleRecordingOverwrite: () => set((state) => ({ recordingOverwrite: !state.recordingOverwrite })),
+  toggleRecordingMode: () =>
+    set((state) => ({ recordingMode: state.recordingMode === 'strum' ? 'direct' : 'strum' })),
+  setVideoAudioMuted: (videoAudioMuted) => set({ videoAudioMuted }),
+  toggleVideoAudioMuted: () => set((state) => ({ videoAudioMuted: !state.videoAudioMuted })),
+  toggleHideChartPreview: () => set((state) => ({ hideChartPreview: !state.hideChartPreview })),
   setExportModalOpen: (open) => set({ isExportModalOpen: open }),
   toggleVocalPitchPlayback: () => set((state) => ({ vocalPitchPlayback: !state.vocalPitchPlayback })),
   toggleHighwayWaveform: () => set((state) => ({ showHighwayWaveform: !state.showHighwayWaveform })),

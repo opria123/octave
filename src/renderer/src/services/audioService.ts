@@ -9,50 +9,94 @@ interface DecodedAudioSource {
   buffer: AudioBuffer
 }
 
-// ── Tempo-aware tick↔seconds conversion ──────────────────────────────
-// Handles songs with tempo changes by walking the tempo map.
+// ── Tempo-aware tick↔seconds conversion (O(log N) cached lookup) ─────
+// Precomputes cumulative seconds per tempo segment in a WeakMap so songs
+// with hundreds or thousands of live tempo changes never stutter.
 const TICKS_PER_BEAT = 480
 
-export function tickToSeconds(tick: number, tempoEvents: TempoEvent[]): number {
-  let seconds = 0
-  let prevTick = 0
-  let bpm = tempoEvents[0]?.bpm ?? 120
+interface CachedTempoTable {
+  ticks: Float64Array
+  bpms: Float64Array
+  cumSeconds: Float64Array
+}
 
-  for (let i = 0; i < tempoEvents.length; i++) {
-    const event = tempoEvents[i]
-    if (event.tick >= tick) break
-    // Accumulate time for the segment before this tempo change
-    const segmentTicks = event.tick - prevTick
-    seconds += segmentTicks / ((TICKS_PER_BEAT * bpm) / 60)
-    prevTick = event.tick
-    bpm = event.bpm
+const tempoTableCache = new WeakMap<TempoEvent[], CachedTempoTable>()
+
+function getTempoTable(tempoEvents: TempoEvent[]): CachedTempoTable {
+  let cached = tempoTableCache.get(tempoEvents)
+  if (cached) return cached
+
+  if (!tempoEvents || tempoEvents.length === 0) {
+    cached = {
+      ticks: new Float64Array([0]),
+      bpms: new Float64Array([120]),
+      cumSeconds: new Float64Array([0])
+    }
+    return cached
   }
 
-  // Add remaining ticks at current BPM
-  const remainingTicks = tick - prevTick
-  seconds += remainingTicks / ((TICKS_PER_BEAT * bpm) / 60)
-  return seconds
+  // Build sorted, positive-BPM segment table starting at tick 0
+  const events =
+    tempoEvents[0].tick > 0
+      ? [{ tick: 0, bpm: tempoEvents[0].bpm || 120 }, ...tempoEvents]
+      : tempoEvents
+
+  const n = events.length
+  const ticks = new Float64Array(n)
+  const bpms = new Float64Array(n)
+  const cumSeconds = new Float64Array(n)
+
+  let accSec = 0
+  for (let i = 0; i < n; i++) {
+    const evTick = events[i].tick
+    const evBpm = events[i].bpm > 0 ? events[i].bpm : 120
+    if (i > 0) {
+      const segTicks = Math.max(0, evTick - ticks[i - 1])
+      accSec += segTicks / ((TICKS_PER_BEAT * bpms[i - 1]) / 60)
+    }
+    ticks[i] = evTick
+    bpms[i] = evBpm
+    cumSeconds[i] = accSec
+  }
+
+  cached = { ticks, bpms, cumSeconds }
+  tempoTableCache.set(tempoEvents, cached)
+  return cached
+}
+
+export function tickToSeconds(tick: number, tempoEvents: TempoEvent[]): number {
+  if (tick <= 0) return 0
+  const { ticks, bpms, cumSeconds } = getTempoTable(tempoEvents)
+  // Binary search for largest segment index with ticks[idx] <= tick
+  let lo = 0
+  let hi = ticks.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1
+    if (ticks[mid] <= tick) lo = mid
+    else hi = mid - 1
+  }
+  const remainingTicks = tick - ticks[lo]
+  return cumSeconds[lo] + remainingTicks / ((TICKS_PER_BEAT * bpms[lo]) / 60)
+}
+
+export function secondsToTickFloat(seconds: number, tempoEvents: TempoEvent[]): number {
+  if (seconds <= 0) return 0
+  const { ticks, bpms, cumSeconds } = getTempoTable(tempoEvents)
+  // Binary search for largest segment index with cumSeconds[idx] <= seconds
+  let lo = 0
+  let hi = cumSeconds.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1
+    if (cumSeconds[mid] <= seconds) lo = mid
+    else hi = mid - 1
+  }
+  const remainingSeconds = seconds - cumSeconds[lo]
+  const remainingTicks = remainingSeconds * ((TICKS_PER_BEAT * bpms[lo]) / 60)
+  return ticks[lo] + remainingTicks
 }
 
 export function secondsToTick(seconds: number, tempoEvents: TempoEvent[]): number {
-  let accSeconds = 0
-  let prevTick = 0
-  let bpm = tempoEvents[0]?.bpm ?? 120
-
-  for (let i = 0; i < tempoEvents.length; i++) {
-    const event = tempoEvents[i]
-    const segmentTicks = event.tick - prevTick
-    const segmentSeconds = segmentTicks / ((TICKS_PER_BEAT * bpm) / 60)
-    if (accSeconds + segmentSeconds >= seconds) break
-    accSeconds += segmentSeconds
-    prevTick = event.tick
-    bpm = event.bpm
-  }
-
-  // Convert remaining seconds to ticks at current BPM
-  const remainingSeconds = seconds - accSeconds
-  const remainingTicks = remainingSeconds * ((TICKS_PER_BEAT * bpm) / 60)
-  return Math.round(prevTick + remainingTicks)
+  return Math.round(secondsToTickFloat(seconds, tempoEvents))
 }
 
 interface AudioState {
@@ -412,6 +456,18 @@ export function isCurrentlyPlaying(songId: string): boolean {
   return audioRegistry.get(songId)?.isPlaying ?? false
 }
 
+/**
+ * Returns the precise current playback time in seconds on the song timeline
+ * using the Web Audio clock (`startOffset + (ctx.currentTime - startTimestamp) * speed`),
+ * or `null` if audio is not currently playing for this song.
+ */
+export function getPlaybackTime(songId: string): number | null {
+  const state = audioRegistry.get(songId)
+  if (!state || !state.isPlaying || !sharedContext) return null
+  const elapsed = Math.max(0, sharedContext.currentTime - state.startTimestamp)
+  return state.startOffset + elapsed * state.speed
+}
+
 function stopInternal(state: AudioState): void {
   for (const source of state.sourceNodes) {
     try {
@@ -745,6 +801,37 @@ export function playVocalTone(midiNote: number, durationSec: number): void {
   osc.onended = (): void => {
     activeVocalTones.delete(entry)
     try { osc.disconnect(); gain.disconnect() } catch { /* already disconnected */ }
+  }
+}
+
+/** Play a short percussive metronome click using Web Audio oscillator */
+export function playMetronomeClick(accent = false): void {
+  try {
+    const ctx = getContext()
+    if (ctx.state === 'suspended') {
+      void ctx.resume()
+    }
+    const now = ctx.currentTime
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(accent ? 1200 : 880, now)
+    gain.gain.setValueAtTime(0.001, now)
+    gain.gain.linearRampToValueAtTime(accent ? 0.3 : 0.2, now + 0.005)
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06)
+
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start(now)
+    osc.stop(now + 0.065)
+    osc.onended = () => {
+      try {
+        osc.disconnect()
+        gain.disconnect()
+      } catch { /* already disconnected */ }
+    }
+  } catch (error) {
+    console.error('[Audio] Failed to play metronome click:', error)
   }
 }
 

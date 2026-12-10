@@ -73,7 +73,8 @@ const DEFAULT_VENUE_VISUAL: VenueVisualState = {
   cameraHeightOffset: 0,
   cameraDistanceOffset: 0,
   cameraFovOffset: 0,
-  cssFilter: 'none'
+  cssFilter: 'none',
+  fadeOverlayOpacity: 0
 }
 
 function VenueCameraController({
@@ -118,6 +119,7 @@ function VenueCameraController({
 function BackgroundVideo({ songId, cssFilter = 'none' }: { songId: string; cssFilter?: string }): React.JSX.Element | null {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [videoSync, setVideoSync] = useState<VideoSync>({ clips: [], offsetMs: 0, trimStartMs: 0, trimEndMs: 0 })
+  const videoAudioMuted = useUIStore((s) => s.videoAudioMuted)
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTick, setCurrentTick] = useState(0)
   const [tempoEvents, setTempoEvents] = useState<TempoEvent[]>([{ tick: 0, bpm: 120 }])
@@ -240,7 +242,7 @@ function BackgroundVideo({ songId, cssFilter = 'none' }: { songId: string; cssFi
       ref={videoRef}
       className="chart-preview-video"
       src={blobUrl}
-      muted
+      muted={videoAudioMuted}
       playsInline
       preload="auto"
       style={{ filter: cssFilter }}
@@ -351,6 +353,7 @@ export function ChartPreview(): React.JSX.Element {
   const [venueVisual, setVenueVisual] = useState<VenueVisualState>(DEFAULT_VENUE_VISUAL)
   const isPreviewFullscreen = useUIStore((s) => s.isPreviewFullscreen)
   const togglePreviewFullscreen = useUIStore((s) => s.togglePreviewFullscreen)
+  const hideChartPreview = useUIStore((s) => s.hideChartPreview)
 
   // Scroll-to-scrub on 3D preview: wheel scrolls the playhead
   const handlePreviewWheel = useCallback(
@@ -454,8 +457,20 @@ export function ChartPreview(): React.JSX.Element {
         {activeSongId ? (
           <PreviewErrorBoundary>
             <BackgroundVideo songId={activeSongId} cssFilter={venueVisual.cssFilter} />
-            <VocalTrackOverlay songId={activeSongId} />
-            <HighwayWrapper songId={activeSongId} editTool={editTool} />
+            {!hideChartPreview && <VocalTrackOverlay songId={activeSongId} />}
+            {!hideChartPreview && <HighwayWrapper songId={activeSongId} editTool={editTool} />}
+            {venueVisual.fadeOverlayOpacity > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background: '#000000',
+                  pointerEvents: 'none',
+                  zIndex: 15,
+                  opacity: venueVisual.fadeOverlayOpacity
+                }}
+              />
+            )}
           </PreviewErrorBoundary>
         ) : (
           <div className="empty-state">

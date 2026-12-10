@@ -172,11 +172,13 @@ function FretPad({
 export function Strikeline({
   instrumentType,
   offsetX = 0,
-  pressedLanes
+  pressedLanes,
+  recordingState = 'idle'
 }: {
   instrumentType: InstrumentRenderType
   offsetX?: number
   pressedLanes: { index: number; brightness: number }[]
+  recordingState?: 'idle' | 'armed' | 'recording'
 }): React.JSX.Element {
   const isProKeys = instrumentType === 'proKeys'
   const isVocals = instrumentType === 'vocals'
@@ -189,6 +191,28 @@ export function Strikeline({
   const { laneCount, laneWidth } = getLaneConfig(instrumentType)
   const isDrum = instrumentType === 'drums'
   const assets = useContext(HighwayAssetsContext)
+
+  // Per-instance strikeline glow materials so recording state turns red without mutating shared globals
+  const glowBarMat = useMemo(() => strikelineGlowBarMaterial.clone(), [])
+  const underGlowMat = useMemo(() => strikelineUnderGlowMaterial.clone(), [])
+
+  useFrame((state) => {
+    const isRecActive = recordingState === 'armed' || recordingState === 'recording'
+    if (isRecActive) {
+      const pulse = recordingState === 'recording' ? 1.8 + Math.sin(state.clock.elapsedTime * 8) * 0.5 : 1.5
+      glowBarMat.color.set('#ff4d4d')
+      glowBarMat.emissive.set('#ff1a1a')
+      glowBarMat.emissiveIntensity = pulse
+      underGlowMat.color.set('#ef4444')
+      underGlowMat.opacity = recordingState === 'recording' ? 0.35 : 0.25
+    } else {
+      glowBarMat.color.set('#FFFFFF')
+      glowBarMat.emissive.set('#4466CC')
+      glowBarMat.emissiveIntensity = 1.5
+      underGlowMat.color.set('#2244AA')
+      underGlowMat.opacity = 0.15
+    }
+  })
 
   // Memoized materials for dynamic strikeline overlays
   const simplifiedGlowMaterial = useMemo(() => {
@@ -283,6 +307,8 @@ export function Strikeline({
   // Safely dispose of memoized GPU materials and geometries on unmount
   useEffect(() => {
     return () => {
+      glowBarMat.dispose()
+      underGlowMat.dispose()
       simplifiedGlowMaterial.dispose()
       kickUnderGlowMaterial.dispose()
       kickFretMaterialDrums.dispose()
@@ -292,14 +318,14 @@ export function Strikeline({
       kickFlashGeo.dispose()
       kickFlashMat.dispose()
     }
-  }, [simplifiedGlowMaterial, kickUnderGlowMaterial, kickFretMaterialDrums, kickFretMaterialNonDrums, laneGlowMaterials, laneGlowGeo, kickFlashGeo, kickFlashMat])
+  }, [glowBarMat, underGlowMat, simplifiedGlowMaterial, kickUnderGlowMaterial, kickFretMaterialDrums, kickFretMaterialNonDrums, laneGlowMaterials, laneGlowGeo, kickFlashGeo, kickFlashMat])
 
   return (
     <group position={[offsetX, 0, 0]}>
       {/* Base bars */}
       <mesh position={[0, 0.015, STRIKE_LINE_POS]} geometry={strikelineBaseGeo} material={strikelineBaseMaterial} />
-      <mesh position={[0, 0.035, STRIKE_LINE_POS - 0.01]} rotation={[0.15, 0, 0]} geometry={strikelineGlowBarGeo} material={strikelineGlowBarMaterial} />
-      <mesh position={[0, 0.001, STRIKE_LINE_POS + 0.08]} geometry={strikelineUnderGlowGeo} material={strikelineUnderGlowMaterial} />
+      <mesh position={[0, 0.035, STRIKE_LINE_POS - 0.01]} rotation={[0.15, 0, 0]} geometry={strikelineGlowBarGeo} material={glowBarMat} />
+      <mesh position={[0, 0.001, STRIKE_LINE_POS + 0.08]} geometry={strikelineUnderGlowGeo} material={underGlowMat} />
 
       {/* Glow under pressed lanes */}
       {!isProKeys && !isVocals && profile.notes.map((_, i) => {

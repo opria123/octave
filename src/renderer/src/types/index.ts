@@ -139,6 +139,7 @@ export interface VenuePostProcessingEvent {
   id: string
   tick: number
   type: string
+  duration?: number
 }
 
 export interface VenueStageEvent {
@@ -319,6 +320,9 @@ export interface AppSettings {
   validationEnableDrumImpossibilityCheck: boolean
   validationDrumTimeThresholdMs: number
   validationDrumCrossoverThresholdMs: number
+  audioOffsetMs: number // Audio + Input Offset (combined output/input latency in ms)
+  videoOffsetMs: number // Video only offset (visual highway shift for sync in renderer)
+  recordingBindings: RecordingBindings
 }
 
 export type HotkeyAction =
@@ -354,6 +358,41 @@ export type HotkeyAction =
   | 'toggleTalkie'
 
 export type AppHotkeys = Record<HotkeyAction, string>
+
+export type RecordingBinding = KeyboardBinding | GamepadBinding | MidiBinding | null
+
+export type RecordingAction =
+  | 'open'
+  | 'green'
+  | 'red'
+  | 'yellow'
+  | 'blue'
+  | 'orange'
+  | 'strumUp'
+  | 'strumDown'
+
+// Recording bindings for live recording actions
+export type RecordingBindings = Record<RecordingAction, RecordingBinding>
+
+export type KeyboardBinding = {
+  type: 'keyboard'
+  code: string // e.g. 'KeyG', 'ArrowUp', etc.
+}
+
+export type GamepadBinding = {
+  type: 'gamepad'
+  buttonIndex: number
+  axisIndex?: number // For analog triggers or D-pad/HAT strum axes
+  axisValue?: number // Target axis value when activated
+  axisRestValue?: number // Resting axis value at bind time
+}
+
+export type MidiBinding = {
+  type: 'midi'
+  noteNumber: number // MIDI note number (e.g., 60 = C4)
+}
+
+export type RecordingState = 'idle' | 'armed' | 'recording'
 
 // UI state
 export type EditingTool = 'select' | 'place' | 'erase'
@@ -395,6 +434,18 @@ export interface UIState {
   /** Show the audio waveform overlay on the 3D note highway (issue #7). */
   showHighwayWaveform: boolean
   validationIssues: ValidationIssue[] | null
+  /** Whether the calibration modal is open (transient UI state, not persisted) */
+  isCalibrationModalOpen: boolean
+  /** Live recording transport state (transient UI state, not persisted) */
+  recordingState: RecordingState
+  /** When true, live recording erases existing notes as the playhead sweeps over them (Overwrite mode) */
+  recordingOverwrite: boolean
+  /** Live recording input mode: 'strum' requires strumming frets, 'direct' records notes on fret press without strumming */
+  recordingMode: 'strum' | 'direct'
+  /** Whether background video audio is muted during preview (default true; unmute briefly to verify sync) */
+  videoAudioMuted: boolean
+  /** Temporarily hide the 3D highway preview in-app for easier video syncing (never affects exported charts) */
+  hideChartPreview: boolean
 }
 
 export interface SelectedVenueEventRef {

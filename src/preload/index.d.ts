@@ -66,6 +66,17 @@ interface ChartEditorAPI {
   readVideoJson: (songPath: string) => Promise<Record<string, unknown> | null>
   writeVideoJson: (songPath: string, data: unknown) => Promise<boolean>
   downloadVideoUrl: (songPath: string, url: string) => Promise<{ success: boolean; filePath?: string; error?: string }>
+  autoSyncVideo: (songPath: string, videoPath: string) => Promise<{
+    success: boolean; videoLeadMs?: number; confidence?: number; videoDurationMs?: number; error?: string
+  }>
+  bakeSyncedMutedVideo: (
+    songPath: string,
+    videoPath: string,
+    videoLeadMs: number,
+    clips?: Array<{ startMs: number; sourceStartMs: number; durationMs: number }>
+  ) => Promise<{
+    success: boolean; videoDurationMs?: number; residualStartMs?: number; error?: string
+  }>
   onDownloadProgress: (callback: (percent: number) => void) => () => void
   getWaveformSource: (songPath: string) => Promise<{ filePath: string } | null>
 

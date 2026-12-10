@@ -3219,23 +3219,46 @@ export function MidiEditor(): React.JSX.Element {
       const laneIndex = Math.floor(y / MIDI_EDITOR_CONFIG.rowHeight)
       const lane = lanes[laneIndex]
 
-      if (tool === 'select') {
-        // Check if clicking on an already-selected note â€” start move instead of box-select
-        const selectedIds = new Set(songStore.getState().selectedNoteIds)
-        if (selectedIds.size > 0 && lane) {
-          // Use generous hit padding so short notes are easy to grab
-          const hitPadTicks = Math.max(240, 480 / snapDivision)
-          const hitNote = songStore.getState().song.notes.find(
+      // Right-click in select or place (pencil) mode deletes the note under the cursor
+      if (e.button === 2 && (tool === 'select' || tool === 'place')) {
+        e.preventDefault()
+        if (lane) {
+          const hitPad = Math.max(120, 480 / snapDivision / 2)
+          const target = songStore.getState().song.notes.find(
             (n) =>
-              selectedIds.has(n.id) &&
               n.instrument === instrument &&
               n.difficulty === activeDifficulty &&
               getEditorLaneForNote(n) === lane &&
-              clickTick >= n.tick - hitPadTicks && clickTick <= n.tick + n.duration + hitPadTicks
+              clickTick >= n.tick - hitPad &&
+              clickTick <= n.tick + n.duration + hitPad
+          )
+          if (target) {
+            songStore.getState().deleteNote(target.id)
+          }
+        }
+        return
+      }
+
+      if (tool === 'select') {
+        // Clicking any note in Select mode selects it (if not already selected) and starts a move drag
+        if (lane) {
+          const selectedIds = new Set(songStore.getState().selectedNoteIds)
+          const hitPadTicks = Math.max(120, 480 / snapDivision / 2)
+          const hitNote = songStore.getState().song.notes.find(
+            (n) =>
+              n.instrument === instrument &&
+              n.difficulty === activeDifficulty &&
+              getEditorLaneForNote(n) === lane &&
+              clickTick >= n.tick - hitPadTicks &&
+              clickTick <= n.tick + n.duration + hitPadTicks
           )
           if (hitNote) {
+            if (!selectedIds.has(hitNote.id)) {
+              songStore.getState().selectNote(hitNote.id, e.ctrlKey || e.metaKey)
+            }
+            const activeSelectedIds = new Set(songStore.getState().selectedNoteIds)
             const originals = songStore.getState().song.notes
-              .filter((n) => selectedIds.has(n.id))
+              .filter((n) => activeSelectedIds.has(n.id))
               .map((n) => ({ id: n.id, tick: n.tick, lane: n.lane as string | number }))
             const snapshot = songStore.getState().song
             songStore.temporal.getState().pause()
@@ -3296,8 +3319,42 @@ export function MidiEditor(): React.JSX.Element {
         return
       }
 
-      // Place tool: add a note, start sustain drag for non-drums
+      // Place tool: if clicking an existing note, drag/move it; otherwise add a new note
       if (lane && tick >= 0 && laneIndex >= 0 && laneIndex < lanes.length) {
+        const hitPadTicks = Math.max(120, 480 / snapDivision / 2)
+        const existingHit = songStore.getState().song.notes.find(
+          (n) =>
+            n.instrument === instrument &&
+            n.difficulty === activeDifficulty &&
+            getEditorLaneForNote(n) === lane &&
+            clickTick >= n.tick - hitPadTicks &&
+            clickTick <= n.tick + n.duration + hitPadTicks
+        )
+        if (existingHit) {
+          const selectedIds = new Set(songStore.getState().selectedNoteIds)
+          if (!selectedIds.has(existingHit.id)) {
+            songStore.getState().selectNote(existingHit.id, e.ctrlKey || e.metaKey)
+          }
+          const activeSelectedIds = new Set(songStore.getState().selectedNoteIds)
+          const originals = songStore.getState().song.notes
+            .filter((n) => activeSelectedIds.has(n.id))
+            .map((n) => ({ id: n.id, tick: n.tick, lane: n.lane as string | number }))
+          const snapshot = songStore.getState().song
+          songStore.temporal.getState().pause()
+          gridDragRef.current = {
+            mode: 'move',
+            startTick: clickTick,
+            startX: e.clientX - rect.left,
+            startY: y,
+            instrument,
+            rect,
+            lanes,
+            moveOriginals: originals,
+            preMoveSnapshot: snapshot
+          }
+          return
+        }
+
         const mods = useUIStore.getState().noteModifiers
 
         // Star Power placement mode
@@ -4437,6 +4494,7 @@ export function MidiEditor(): React.JSX.Element {
                       className="midi-grid-area"
                       style={{ minWidth: dimensions.width, height: noteAreaHeight, cursor: gridCursor }}
                       onMouseDown={isPitchBased ? undefined : (e) => handleGridMouseDown(e, instrument, lanes as string[])}
+                      onContextMenu={isPitchBased ? undefined : (e) => e.preventDefault()}
                       onWheel={handleNotesScroll}
                     >
                       <Grid

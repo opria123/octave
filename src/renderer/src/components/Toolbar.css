@@ -138,6 +138,44 @@
 /* Playback controls */
 .toolbar-playback {
   gap: 2px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.toolbar-playback--recording {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.4), 0 0 10px rgba(239, 68, 68, 0.25);
+}
+
+.toolbar-button-record .toolbar-icon {
+  color: #ef4444;
+}
+
+.toolbar-button-record--armed {
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.toolbar-button-record--recording {
+  background: #ef4444;
+  color: #fff;
+}
+
+.toolbar-button-record--recording .toolbar-icon {
+  color: #fff;
+}
+
+.toolbar-button-overwrite {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0 6px;
+}
+
+.toolbar-button-overwrite--active {
+  background: rgba(239, 68, 68, 0.22);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.55);
 }
 
 /* Volume control */

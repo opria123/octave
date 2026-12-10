@@ -137,6 +137,21 @@ const api = {
   downloadVideoUrl: (songPath: string, url: string): Promise<{ success: boolean; filePath?: string; error?: string }> =>
     ipcRenderer.invoke('video:download-url', songPath, url),
 
+  autoSyncVideo: (songPath: string, videoPath: string): Promise<{
+    success: boolean; videoLeadMs?: number; confidence?: number; videoDurationMs?: number; error?: string
+  }> =>
+    ipcRenderer.invoke('video:auto-sync', songPath, videoPath),
+
+  bakeSyncedMutedVideo: (
+    songPath: string,
+    videoPath: string,
+    videoLeadMs: number,
+    clips?: Array<{ startMs: number; sourceStartMs: number; durationMs: number }>
+  ): Promise<{
+    success: boolean; videoDurationMs?: number; residualStartMs?: number; error?: string
+  }> =>
+    ipcRenderer.invoke('video:bake-muted', songPath, videoPath, videoLeadMs, clips),
+
   onDownloadProgress: (callback: (percent: number) => void): (() => void) => {
     const handler = (_event: unknown, percent: number): void => callback(percent)
     ipcRenderer.on('video:download-progress', handler)
