@@ -139,6 +139,7 @@ export interface VenuePostProcessingEvent {
   id: string
   tick: number
   type: string
+  duration?: number
 }
 
 export interface VenueStageEvent {

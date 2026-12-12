@@ -43,6 +43,7 @@ const LIGHTING_PRESETS = [
 
 // Exhaustive RB3 post-processing effect list
 const POST_PROCESSING_PRESETS = [
+  'fade_in_from_black', 'fade_out_to_black',
   'ProFilm_a.pp', 'ProFilm_b.pp', 'ProFilm_mirror_a.pp', 'ProFilm_psychedelic_blue_red.pp',
   'bloom.pp', 'bright.pp',
   'clean_trails.pp', 'video_trails.pp', 'flicker_trails.pp', 'desat_posterize_trails.pp', 'space_woosh.pp',
@@ -168,11 +169,37 @@ function getVenueLaneLabel(lane: VenueLaneKey): string {
 }
 
 function TimelineRuler({
-  duration, scrollX, zoom, width
+  duration, scrollX, zoom, width, onSeek
 }: {
   duration: number; scrollX: number; zoom: number; width: number
+  onSeek: (seconds: number) => void
 }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [isScrubbing, setIsScrubbing] = useState(false)
+
+  const seekFromClientX = useCallback(
+    (clientX: number) => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const rect = canvas.getBoundingClientRect()
+      const pps = VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom
+      const sec = Math.max(0, (clientX - rect.left + scrollX) / pps)
+      onSeek(sec)
+    },
+    [scrollX, zoom, onSeek]
+  )
+
+  useEffect(() => {
+    if (!isScrubbing) return
+    const handleMove = (e: MouseEvent): void => seekFromClientX(e.clientX)
+    const handleUp = (): void => setIsScrubbing(false)
+    window.addEventListener('mousemove', handleMove)
+    window.addEventListener('mouseup', handleUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMove)
+      window.removeEventListener('mouseup', handleUp)
+    }
+  }, [isScrubbing, seekFromClientX])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -211,7 +238,20 @@ function TimelineRuler({
     }
   }, [duration, scrollX, zoom, width])
 
-  return <canvas ref={canvasRef} className="video-timeline-ruler" />
+  return (
+    <canvas
+      ref={canvasRef}
+      className="video-timeline-ruler"
+      style={{ cursor: 'pointer' }}
+      title="Click or drag on the time bar to move the playhead"
+      onMouseDown={(e) => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+        setIsScrubbing(true)
+        seekFromClientX(e.clientX)
+      }}
+    />
+  )
 }
 
 // Audio clip layout: taller rows so the waveform has room to breathe.
@@ -504,6 +544,7 @@ function VenueTrack({
   }, [tempoEvents, pps, scrollX])
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>, event: VenueEvent) => {
+    if (e.button === 2) return
     e.preventDefault()
     e.stopPropagation()
     dragMovedRef.current = false
@@ -668,11 +709,16 @@ function VenueTrack({
               style={{ left, width: itemWidth }}
               onMouseDown={(e) => handleMouseDown(e, event)}
               onClick={(e) => { e.stopPropagation(); onSelectEvent(event.id) }}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onDeleteEvent(event.id)
+              }}
               onDragStart={(e) => e.preventDefault()}
-              title={`${label}: ${getEventLabel(event)} @ tick ${event.tick}`}
+              title={`${label}: ${getEventLabel(event)} @ tick ${event.tick} (right-click to delete)`}
             >
               <span className="venue-event-name">{getEventLabel(event)}</span>
-              {onResizeEvent && selectedEventId === event.id && (
+              {onResizeEvent && (
                 <div
                   className="venue-event-resize-handle"
                   title="Drag to change duration (hold Shift for fine adjustment)"
@@ -768,11 +814,11 @@ function Playhead({
     }
   }, [isDragging, pps, onSeek])
 
-  if (x < -10) return <></>
+  if (x < 0) return <></>
   return (
     <div
       className={`video-playhead ${isDragging ? 'dragging' : ''}`}
-      style={{ left: 80 + x, height }}
+      style={{ left: 120 + x, height }}
       onMouseDown={handleMouseDown}
     >
       <div className="video-playhead-head" />
@@ -831,6 +877,8 @@ export function VideoEditor(): React.JSX.Element {
   const setSelectedVenueEvent = useUIStore((state) => state.setSelectedVenueEvent)
   const containerRef = useRef<HTMLDivElement>(null)
   const timelineAreaRef = useRef<HTMLDivElement>(null)
+  const horizontalScrollRef = useRef<HTMLDivElement>(null)
+  const isSyncingHorizontalScrollRef = useRef(false)
   const [dimensions, setDimensions] = useState({ width: 800, height: 200 })
   const [scrollX, setScrollX] = useState(0)
   const [zoom, setZoom] = useState(1)
@@ -949,15 +997,50 @@ export function VideoEditor(): React.JSX.Element {
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
+    const rect = container.getBoundingClientRect()
+    if (rect.width > 0) {
+      setDimensions({ width: Math.max(100, rect.width - TIMELINE_LABEL_WIDTH), height: rect.height })
+    }
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect
-        setDimensions({ width: width - TIMELINE_LABEL_WIDTH, height })
+        setDimensions({ width: Math.max(100, width - TIMELINE_LABEL_WIDTH), height })
       }
     })
     resizeObserver.observe(container)
     return () => resizeObserver.disconnect()
-  }, [])
+  }, [activeSongId])
+
+  const timelineContentWidth = useMemo(() => {
+    const maxVideoEndSec = videoSync.clips.reduce(
+      (max, clip) => Math.max(max, (clip.startMs + clip.durationMs) / 1000),
+      0
+    )
+    const maxAudioEndSec = audioSync.clips.reduce(
+      (max, clip) => Math.max(max, (clip.startMs + clip.durationMs) / 1000),
+      0
+    )
+    const totalSec = Math.max(songDuration, maxVideoEndSec, maxAudioEndSec) + 10
+    return Math.max(
+      dimensions.width,
+      Math.ceil(totalSec * VIDEO_EDITOR_CONFIG.pixelsPerSecond * zoom)
+    )
+  }, [songDuration, videoSync.clips, audioSync.clips, zoom, dimensions.width])
+
+  const maxScrollX = Math.max(0, timelineContentWidth - dimensions.width)
+
+  useEffect(() => {
+    const el = horizontalScrollRef.current
+    if (!el) return
+    const clamped = Math.min(scrollX, maxScrollX)
+    if (Math.abs(el.scrollLeft - clamped) > 1) {
+      isSyncingHorizontalScrollRef.current = true
+      el.scrollLeft = clamped
+      requestAnimationFrame(() => {
+        isSyncingHorizontalScrollRef.current = false
+      })
+    }
+  }, [scrollX, maxScrollX, timelineContentWidth])
 
   const handleScroll = useCallback((e: React.WheelEvent) => {
     e.stopPropagation()
@@ -968,16 +1051,16 @@ export function VideoEditor(): React.JSX.Element {
       setZoom((previous) => Math.max(0.1, Math.min(10, previous * delta)))
     } else if (e.shiftKey) {
       const horizontalDelta = e.deltaX + e.deltaY
-      setScrollX((previous) => Math.max(0, previous + horizontalDelta))
+      setScrollX((previous) => Math.min(maxScrollX, Math.max(0, previous + horizontalDelta)))
     } else {
       if (timelineAreaRef.current) {
         timelineAreaRef.current.scrollTop += e.deltaY
       }
       if (Math.abs(e.deltaX) > 0) {
-        setScrollX((previous) => Math.max(0, previous + e.deltaX))
+        setScrollX((previous) => Math.min(maxScrollX, Math.max(0, previous + e.deltaX)))
       }
     }
-  }, [])
+  }, [maxScrollX])
 
   const withSongStore = useCallback((callback: (store: ReturnType<typeof getSongStore>) => void) => {
     if (!activeSongId) return
@@ -1199,7 +1282,7 @@ export function VideoEditor(): React.JSX.Element {
     ))))
   }, [updateVenueLane])
 
-  const handleResizeVenueEvent = useCallback((lane: 'stage' | 'performer', eventId: string, newDuration: number) => {
+  const handleResizeVenueEvent = useCallback((lane: 'postProcessing' | 'stage' | 'performer', eventId: string, newDuration: number) => {
     updateVenueLane(lane, (events) => sortByTick(events.map((event) => (
       event.id === eventId ? { ...event, duration: Math.max(VENUE_MIN_DURATION_TICKS, newDuration) } : event
     ))))
@@ -1463,7 +1546,7 @@ export function VideoEditor(): React.JSX.Element {
 
   if (!activeSongId) {
     return (
-      <div className="video-editor">
+      <div className="video-editor" ref={containerRef}>
         <div className="empty-state">
           <div className="empty-state-icon">🎬</div>
           <div className="empty-state-title">No Song Selected</div>
@@ -1641,7 +1724,7 @@ export function VideoEditor(): React.JSX.Element {
       <div className="video-timeline-area" ref={timelineAreaRef} onWheel={handleScroll}>
         <div className="video-ruler-row">
           <div className="video-track-label-spacer" />
-          <TimelineRuler duration={songDuration} scrollX={scrollX} zoom={zoom} width={dimensions.width} />
+          <TimelineRuler duration={songDuration} scrollX={scrollX} zoom={zoom} width={dimensions.width} onSeek={handleSeek} />
         </div>
 
         <div className="video-tracks" onClick={handleTimelineClick}>
@@ -1701,7 +1784,9 @@ export function VideoEditor(): React.JSX.Element {
             onSharedSelectionBoxChange={setVenueSelectionBox}
             onMoveEvent={(id, tick) => handleMoveVenueEvent('postProcessing', id, tick)}
             onDeleteEvent={(id) => handleDeleteVenueEventById('postProcessing', id)}
+            onResizeEvent={(id, duration) => handleResizeVenueEvent('postProcessing', id, duration)}
             getEventLabel={(event) => formatVenueLabel((event as VenuePostProcessingEvent).type)}
+            getEventDuration={(event) => (event as VenuePostProcessingEvent).duration ?? 960}
           />
           <VenueTrack
             laneKey="stage"
@@ -1769,6 +1854,20 @@ export function VideoEditor(): React.JSX.Element {
           />
 
           <Playhead currentTime={currentTime} scrollX={scrollX} zoom={zoom} height={VIDEO_EDITOR_CONFIG.playheadHeight} onSeek={handleSeek} />
+        </div>
+      </div>
+
+      <div className="video-horizontal-scroll-row">
+        <div className="video-track-label-spacer" />
+        <div
+          ref={horizontalScrollRef}
+          className="video-horizontal-scrollbar"
+          onScroll={(e) => {
+            if (isSyncingHorizontalScrollRef.current) return
+            setScrollX(e.currentTarget.scrollLeft)
+          }}
+        >
+          <div style={{ width: timelineContentWidth, height: 1 }} />
         </div>
       </div>
 

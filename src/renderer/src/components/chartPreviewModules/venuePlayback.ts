@@ -20,6 +20,7 @@ import {
 } from './venueSemantics'
 
 export type VenuePlaybackState = {
+  currentTick: number
   lighting: VenueLightingEvent | null
   lightingSemantic: VenueLightingSemantic | null
   postProcessing: VenuePostProcessingEvent | null
@@ -46,6 +47,7 @@ export type VenueVisualState = {
   cameraDistanceOffset: number
   cameraFovOffset: number
   cssFilter: string
+  fadeOverlayOpacity: number
 }
 
 const DEFAULT_STAGE_EVENT_DURATION = 480
@@ -90,6 +92,7 @@ export function resolveVenuePlaybackState(venueTrack: VenueTrackData, currentTic
   const nextEventTick = allTicks.filter((tick) => tick > currentTick).sort((a, b) => a - b)[0] ?? null
 
   return {
+    currentTick,
     lighting,
     lightingSemantic: normalizeVenueLightingEvent(lighting),
     postProcessing,
@@ -117,6 +120,7 @@ export function resolveVenueVisualState(state: VenuePlaybackState): VenueVisualS
   let cameraDistanceOffset = 0
   let cameraFovOffset = 0
   let cssFilter = 'none'
+  let fadeOverlayOpacity = 0
 
   const lightingMood = state.lightingSemantic?.mood ?? 'neutral'
   if (lightingMood === 'blackout') {
@@ -165,6 +169,16 @@ export function resolveVenueVisualState(state: VenuePlaybackState): VenueVisualS
     cssFilter = 'contrast(1.2) saturate(0.72) brightness(0.95)'
   }
 
+  const ev = state.postProcessing
+  if (ev) {
+    const rawType = ev.type.toLowerCase()
+    if (rawType.includes('fade_in') || rawType.includes('fade_out')) {
+      const dur = Math.max(240, ev.duration ?? 960)
+      const progress = Math.max(0, Math.min(1, (state.currentTick - ev.tick) / dur))
+      fadeOverlayOpacity = rawType.includes('fade_in') ? 1 - progress : progress
+    }
+  }
+
   const cameraTarget = state.cameraCutSemantic?.target ?? 'other'
   const cameraFraming = state.cameraCutSemantic?.framing ?? 'default'
   if (cameraTarget === 'guitar') cameraXOffset = -0.7
@@ -208,6 +222,7 @@ export function resolveVenueVisualState(state: VenuePlaybackState): VenueVisualS
     cameraHeightOffset,
     cameraDistanceOffset,
     cameraFovOffset,
-    cssFilter
+    cssFilter,
+    fadeOverlayOpacity
   }
 }

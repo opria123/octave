@@ -73,7 +73,8 @@ const DEFAULT_VENUE_VISUAL: VenueVisualState = {
   cameraHeightOffset: 0,
   cameraDistanceOffset: 0,
   cameraFovOffset: 0,
-  cssFilter: 'none'
+  cssFilter: 'none',
+  fadeOverlayOpacity: 0
 }
 
 function VenueCameraController({
@@ -456,6 +457,18 @@ export function ChartPreview(): React.JSX.Element {
             <BackgroundVideo songId={activeSongId} cssFilter={venueVisual.cssFilter} />
             <VocalTrackOverlay songId={activeSongId} />
             <HighwayWrapper songId={activeSongId} editTool={editTool} />
+            {venueVisual.fadeOverlayOpacity > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background: '#000000',
+                  pointerEvents: 'none',
+                  zIndex: 15,
+                  opacity: venueVisual.fadeOverlayOpacity
+                }}
+              />
+            )}
           </PreviewErrorBoundary>
         ) : (
           <div className="empty-state">
