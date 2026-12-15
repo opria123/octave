@@ -222,3 +222,72 @@ describe('RB3 EVENTS and VENUE MIDI event encoding', () => {
     expect(exported.flatMap((track) => track).some((event) => event.type === 'marker')).toBe(false)
   })
 })
+
+describe('chart serializer hardening & 3-decimal MIDI BPM', () => {
+  it('sorts and deduplicates [SyncTrack], guards invalid TS denominators, and prunes redundant BPMs', () => {
+    const chart = serializeChartFile(
+      [],
+      [
+        { tick: 960, bpm: 140 },
+        { tick: 0, bpm: 120 },
+        { tick: 480, bpm: 120 }, // redundant same BPM -> pruned
+        { tick: 960, bpm: 150 } // duplicate tick -> last wins
+      ],
+      [
+        { tick: 960, numerator: 3, denominator: 0 }, // invalid denom -> falls back to 4 (power 2)
+        { tick: 0, numerator: 4, denominator: 4 },
+        { tick: 480, numerator: 7, denominator: 8 }
+      ],
+      [],
+      [],
+      [],
+      [],
+      [
+        { id: 's2', tick: 960, name: 'Chorus "2"' },
+        { id: 's1', tick: 0, name: 'Intro\nPart' }
+      ],
+      { name: 'Song "Live"\nCut', artist: 'Band\r\nName' },
+      480
+    )
+
+    // Metadata quotes and newlines are sanitized
+    expect(chart).toContain('Name = "Song Live Cut"')
+    expect(chart).toContain('Artist = "Band Name"')
+
+    // [SyncTrack] is strictly sorted by tick with TS before B on same tick
+    const syncMatch = chart.match(/\[SyncTrack\]\n\{\n([\s\S]*?)\n\}/)
+    expect(syncMatch).not.toBeNull()
+    const syncLines = syncMatch![1].split('\n').map((l) => l.trim())
+    expect(syncLines).toEqual([
+      '0 = TS 4',
+      '0 = B 120000',
+      '480 = TS 7 3',
+      '960 = TS 3',
+      '960 = B 150000'
+    ])
+
+    // [Events] is strictly sorted by tick with sanitized quotes/newlines
+    const eventsMatch = chart.match(/\[Events\]\n\{\n([\s\S]*?)\n\}/)
+    expect(eventsMatch).not.toBeNull()
+    const eventLines = eventsMatch![1].split('\n').map((l) => l.trim())
+    expect(eventLines).toEqual([
+      '0 = E "section Intro Part"',
+      '960 = E "section Chorus 2"'
+    ])
+  })
+
+  it('preserves 3-decimal BPM precision when parsing MIDI tempos', () => {
+    const midi: MidiData = {
+      header: { format: 1, numTracks: 1, ticksPerBeat: 480 },
+      tracks: [
+        [
+          // 60_000_000 / 485_735 ~= 123.5241438... BPM -> 123.524 (3 decimals)
+          { type: 'setTempo', microsecondsPerBeat: 485735, deltaTime: 0 },
+          { type: 'endOfTrack', deltaTime: 0 }
+        ]
+      ]
+    }
+    const parsed = parseMidiBase64(Buffer.from(writeMidi(midi)).toString('base64'))
+    expect(parsed.tempoEvents[0].bpm).toBe(123.524)
+  })
+})
